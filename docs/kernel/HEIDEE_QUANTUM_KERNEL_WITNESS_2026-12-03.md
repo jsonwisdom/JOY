@@ -35,3 +35,14 @@ For the single-axis gate `Ry(t)`, the sine and cosine addition identities give `
 4. Keep independent replay, hardware effects, operational performance, and end-to-end machine timings at HOLD or UNMEASURED until the matching evidence is available.
 
 Next evidence: obtain the raw recording/session map and exact feature-map, split, and threshold configuration. Replay on independently held-out recording sessions and compare against an RBF bandwidth sweep under the same scoring rules.
+
+## Replay and JoySpace activity
+
+- [Independent replay receipt](receipts/JOY-Witness-Replay-2026-12-03.json): six CI groups passed and a fresh replay reproduced the bundled JSON byte for byte (SHA-256 `9d13a2977745421e54dcec37aadfb1426a25e1e1286f510e07dc832131991529`). The three cases produced `REPORTED_SIMULATION`, `UNKNOWN`, and `FAILED`. This was the independent witness harness.
+- [HEIDEE · Who wins when you change the question?](https://github.com/jsonwisdom/HEIDEE/blob/c3772dca4b3da5add01993d387e9e38e0890b125/docs/joyspace/auroc-column-detective.html): offline activity that lets the reader switch columns, challenge a swapped label, hide the source fixture, or save a private witness copy. Local checks matched all four AUROC cells against the receipt and checked both leaders and all three outcomes. Browser and device interaction are pending.
+
+## Family provenance
+
+The dated Δ17 spec contributes the rule to preserve UNKNOWN. HEIDEE's PDF Change Detective contributes the local, unsent witness copy. Those are documented design contributions. The receipt contains no new responses from JOY, HEIDEE, SHAMIR, DELTA13, DELTA17, LeahPrime, MaryDeeBot, Sophia, LeeLoo, or independent women or young reviewers. Their feedback remains open. Reviewers may choose a different story or reject the interaction.
+
+Native JOY kernel execution and six-qubit replication remain HOLD. Speed is UNMEASURED. Review branch only.
