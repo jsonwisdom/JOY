@@ -1,0 +1,87 @@
+{
+  "canonical_exp3_cells": {
+    "QK23": {
+      "AUROC_A1": "0.904",
+      "AUROC_A2": "0.913",
+      "F2": "0.713"
+    },
+    "QK25": {
+      "AUROC_A1": "0.942",
+      "AUROC_A2": "0.901",
+      "F2": "0.872"
+    }
+  },
+  "commands": [
+    "python3 replay.py --ci",
+    "python3 replay.py --arxiv arxiv-v1.pdf --library-copy 2611.37006v1.pdf --witness witness.md --receipt JOY-Witness-Receipt.json"
+  ],
+  "date": "2026-12-03",
+  "hold": {
+    "end_to_end_speed": "UNMEASURED",
+    "family_feedback": "UNAVAILABLE_NO_NEW_RESPONSES",
+    "hardware": "HOLD_NOT_RUN_ON_QUANTUM_HARDWARE",
+    "joy_kernel_execution": "HOLD_UNVERIFIED_ENTRY_POINT_AND_BOUND_FIXTURE",
+    "operational_improvement": "HOLD",
+    "production": "HOLD",
+    "six_qubit_experiment": "HOLD_ORIGINAL_RUNNER_AND_RECORDING_SESSION_SPLIT_NOT_LOCATED"
+  },
+  "independent_one_qubit_math": {
+    "angles_rad": [
+      0,
+      0.5235987755982988,
+      1.0471975511965976,
+      1.5707963267948966,
+      -1.5707963267948966
+    ],
+    "max_matrix_error": 1.6081226496766364e-16,
+    "toy_doubled_fidelity": 0.25,
+    "toy_fidelity": 0.75
+  },
+  "inputs": {
+    "arxiv_v1_pdf": {
+      "bytes": 2194492,
+      "sha256": "df1413be9778ab389c8dab3a696b70b5dccde2d6af9a8ec71674ef7b652cfb4e"
+    },
+    "delta17_pinned_sha256": "c4c63ca99d45587e94522dedc818f725ea9cc99a4f5dff285bf610b488b1293d",
+    "distinct_source_count": 1,
+    "heidee": {
+      "commit": "8e61fc2ce623b59feca2a3b231390bd5c968dbe7",
+      "sha256": "587a830738ece0d01fe9d90e712cd9756ebbc81f036c1f54c08822e5ef2db6cf"
+    },
+    "joy_v0_1h_addendum_sha256": "30f692a229d0c7c804e840cb3c3ada96416174f811a3b13c9d70e870ffb0b15b",
+    "library_copy_pdf": {
+      "bytes": 2194492,
+      "sha256": "df1413be9778ab389c8dab3a696b70b5dccde2d6af9a8ec71674ef7b652cfb4e"
+    },
+    "pinned_witness": {
+      "bytes": 3374,
+      "commit": "fd04d0c4e53a09b07920bc89ef845de7a7a3027f",
+      "sha256": "e73697668605a116b9d66ab14e82bc80f55bd95cbbd1834fc2046472346bd93c"
+    },
+    "same_bytes": true
+  },
+  "scope": "Independent local witness harness; JOY and paper experiment not executed",
+  "tests": [
+    {
+      "case": "matching",
+      "credit": true,
+      "expected": "REPORTED_SIMULATION",
+      "observed": "REPORTED_SIMULATION",
+      "reason": "pinned bytes and labeled cells match"
+    },
+    {
+      "case": "missing-copy",
+      "credit": false,
+      "expected": "UNKNOWN",
+      "observed": "UNKNOWN",
+      "reason": "missing source bytes"
+    },
+    {
+      "case": "swap-A1-A2",
+      "credit": false,
+      "expected": "FAILED",
+      "observed": "FAILED",
+      "reason": "QK25 AUROC_A1: claimed 0.901, source 0.942"
+    }
+  ]
+}
