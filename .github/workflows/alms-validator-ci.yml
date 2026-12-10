@@ -84,7 +84,7 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Targeted execution five named tests
+      - name: Actual execution only
         run: python3 GOUJIAN/tests/cumulative_regression.py
 
       - name: Full SHA-256 manifest of every payload
@@ -93,7 +93,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["targeted_execution_040.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["actual_execution_040r1.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -107,9 +107,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: targeted-execution-040
+          name: actual-execution-040r1
           path: |
-            /tmp/targeted_execution_040.json
+            /tmp/actual_execution_040r1.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
