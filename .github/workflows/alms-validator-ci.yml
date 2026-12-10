@@ -53,5 +53,5 @@ computed = hashlib.sha256(canon.encode("utf-8")).hexdigest()
 assert computed == recorded, "Golden Vector CANON failed"
 print("Golden Vector receipt CANON: MATCH")
 '
-      - name: Wisdom dividend ledger reference
-        run: echo "Ledger: payload resolution MATCH; AND-gate +89; genuine hash 256/256; butterfly -31 preserved; no double-counting"
+      - name: Productive intelligence ledger reference
+        run: echo "Ledger 019: per-record maturity T2; payload MATCH; AND-gate +89; genuine 256/256; butterfly -31 and MN MISMATCH preserved; no double-counting"
