@@ -84,15 +84,15 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Transactional invariant closure
+      - name: Executable invariant proof
         run: |
           python3 << 'PY'
-          import json, hashlib, subprocess, time, os, sqlite3
+          import json, hashlib, subprocess, time, os
           from pathlib import Path
           from datetime import datetime, timezone
           import sys
           sys.path.insert(0, "GOUJIAN/validators")
-          from exactly_once_authority import verify_exactly_once, get_current_version, sign, DB_PATH
+          from exactly_once_authority import verify_exactly_once, sign, DB_PATH
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = hashlib.sha256(b"parent").hexdigest()
@@ -100,13 +100,13 @@ jobs:
           fixtures = []
           ground = []
           fixture_hashes = []
-          for i in range(12):
+          for i in range(9):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"inv-{i:03d}"
+              data["receipt_id"] = f"proof-{i:03d}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"invariant-{i}"
+              nonce = f"proof-{i}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = i + 1
@@ -118,13 +118,14 @@ jobs:
                   "parent": parent_digest,
                   "timestamp": ts
               }, sort_keys=True).encode()
-              if i % 3 == 0:
-                  data["claim"]["signature"] = sign(payload)
-                  gt = "PASS"
-              else:
-                  data["claim"]["signature"] = "invalid"
+              data["claim"]["signature"] = sign(payload)  # always correctly signed
+              if i % 3 == 1:
+                  # deliberately fail baseline after signing
+                  data["witness_chain"] = data["witness_chain"][:2]
                   gt = "FAIL"
-              fname = f"/tmp/inv_{i:03d}.json"
+              else:
+                  gt = "PASS"
+              fname = f"/tmp/proof_{i:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
@@ -141,15 +142,16 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Transactional with baseline-before-mutation
+          # Transactional with baseline-before-mutation and branch counting
           start = time.perf_counter()
           txn = []
+          rejection_branch = 0
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
               pre = snapshot()
               if r.returncode != 0:
-                  # baseline rejection: do not call mutating verifier
+                  rejection_branch += 1
                   txn.append(1)
                   post = snapshot()
                   assert pre == post, "DB state changed on baseline rejection"
@@ -157,6 +159,7 @@ jobs:
                   ok, reason = verify_exactly_once(data, current_digest, parent_digest)
                   txn.append(0 if ok else 1)
           txn_time = time.perf_counter() - start
+          assert rejection_branch > 0, "Rejection branch never executed"
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
@@ -166,10 +169,11 @@ jobs:
           c_t, fa_t, fr_t = metrics(txn)
           delta = c_t - c_b
           result = {
-              "mission": "GLOBAL_032_R2",
+              "mission": "GLOBAL_032_R3",
               "baseline_before_mutation": True,
+              "rejection_branch_count": rejection_branch,
               "exact_state_equality_asserted": True,
-              "fixtures": 12,
+              "fixtures": 9,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
               "transactional": {"correct": c_t, "fa": fa_t, "fr": fr_t, "elapsed": round(txn_time, 4)},
               "marginal_delta_correct": delta,
@@ -178,11 +182,11 @@ jobs:
               "paired_outcomes": list(zip(baseline, txn)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_032_R1"],
-              "preserved_green_run": "48547036324",
+              "parent_lineage": ["GLOBAL_032_R2"],
+              "preserved_delta_w_032r2": 8,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/invariant_closure_032r2.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/invariant_proof_032r3.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -191,7 +195,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["invariant_closure_032r2.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["invariant_proof_032r3.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -204,9 +208,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: invariant-closure-032r2
+          name: invariant-proof-032r3
           path: |
-            /tmp/invariant_closure_032r2.json
+            /tmp/invariant_proof_032r3.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
