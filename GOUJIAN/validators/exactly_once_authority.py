@@ -17,7 +17,6 @@ def constant_time_compare(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode() if isinstance(a, str) else a, b.encode() if isinstance(b, str) else b)
 
 def parent_receipt_hash(parent_bytes: bytes) -> str:
-    """Actual parent receipt hashing."""
     return hashlib.sha256(parent_bytes).hexdigest()
 
 def migrate_schema(conn):
@@ -60,7 +59,10 @@ def commit_transaction(nonce: str, version: int, identity: str, parent_digest: s
             current_ver = current[0] if current else 0
             if version <= current_ver:
                 conn.rollback()
-                return False, "VERSION_REGRESSION"
+                return False, "STALE_VERSION"
+            if version > current_ver + 1:
+                conn.rollback()
+                return False, "OUT_OF_ORDER"
             conn.execute("INSERT INTO nonces (nonce, version, identity, parent_digest, committed) VALUES (?, ?, ?, ?, 1)",
                          (nonce, version, identity, parent_digest))
             conn.execute("INSERT OR REPLACE INTO version_state (identity, current_version) VALUES (?, ?)",
@@ -94,6 +96,4 @@ def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) ->
         return False, "BAD_SIGNATURE"
     if nonce_seen(nonce):
         return False, "NONCE_REPLAY"
-    if version <= get_current_version(identity):
-        return False, "VERSION_REGRESSION"
     return commit_transaction(nonce, version, identity, parent_digest)
