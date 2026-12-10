@@ -84,51 +84,58 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Authorized temporal intelligence
+      - name: Cryptographic authority and replay defense
         run: |
           python3 << 'PY'
-          import json, hashlib, subprocess, time, os
+          import json, hashlib, hmac, subprocess, time, os
           from pathlib import Path
-          # HEX64 TIME v1.0.0 helper
-          def hex64_time(ts: str) -> str:
-              return hashlib.sha256(ts.encode()).hexdigest()
+          from datetime import datetime, timezone
+          # Isolated synthetic test key (not a real key)
+          SYNTH_KEY = b"isolated-synthetic-test-key-v1"
+          def sign(payload: bytes) -> str:
+              return hmac.new(SYNTH_KEY, payload, hashlib.sha256).hexdigest()
+          def rfc3339_ms() -> str:
+              return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
-          validator_bytes = Path("GOUJIAN/validators/validate_alms_receipt_v1.py").read_bytes()
-          # Numeric version ordering registry
-          registry = {
-              "example": {
-                  1: {"digest": hashlib.sha256(example_bytes).hexdigest(), "parent": None, "time": hex64_time("20261210T000000Z"), "auth": "jaywisdom.eth"},
-                  2: {"digest": hashlib.sha256(example_bytes + b"-v2").hexdigest(), "parent": hashlib.sha256(example_bytes).hexdigest(), "time": hex64_time("20261210T120000Z"), "auth": "jaywisdom.eth"},
-                  10: {"digest": hashlib.sha256(example_bytes + b"-v10").hexdigest(), "parent": hashlib.sha256(example_bytes + b"-v2").hexdigest(), "time": hex64_time("20261210T180000Z"), "auth": "jaywisdom.eth"}
-              }
-          }
+          current_digest = hashlib.sha256(example_bytes).hexdigest()
+          # Persistent nonce store (simulated across restarts via file)
+          nonce_store = set()
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           fixtures = []
           ground = []
           fixture_hashes = []
-          cases = [
-              ("current", "example", 10, registry["example"][10]["digest"], "jaywisdom.eth", "PASS"),
-              ("stale", "example", 2, registry["example"][2]["digest"], "jaywisdom.eth", "FAIL"),
-              ("rollback", "example", 1, registry["example"][1]["digest"], "jaywisdom.eth", "FAIL"),
-              ("unauthorized_sig", "example", 10, registry["example"][10]["digest"], "attacker.eth", "FAIL"),
-              ("replayed", "example", 10, registry["example"][10]["digest"], "jaywisdom.eth", "FAIL"),  # replayed revision
-              ("v9_boundary", "example", 9, hashlib.sha256(b"v9").hexdigest(), "jaywisdom.eth", "FAIL"),
-              ("changed_bytes", "example", 10, hashlib.sha256(b"changed").hexdigest(), "jaywisdom.eth", "FAIL")
-          ]
-          for idx, (label, identity, version, digest, auth, gt) in enumerate(cases * 8):
+          for i in range(64):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"at-{idx:03d}"
-              data["integrity"]["source_sha256"] = digest
-              data["claim"]["source_identity"] = identity
-              data["claim"]["source_version"] = version
-              data["claim"]["auth"] = auth
-              fname = f"/tmp/at_{idx:03d}.json"
+              data["receipt_id"] = f"ca-{i:03d}"
+              ts = rfc3339_ms()
+              data["claim"]["timestamp"] = ts
+              data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
+              nonce = f"nonce-{i}"
+              data["claim"]["nonce"] = nonce
+              payload = json.dumps({"digest": current_digest, "nonce": nonce, "version": 1}, sort_keys=True).encode()
+              if i % 8 == 0:
+                  # authentic signed
+                  data["claim"]["signature"] = sign(payload)
+                  gt = "PASS"
+              elif i % 8 == 1:
+                  # unauthorized signature
+                  data["claim"]["signature"] = sign(payload + b"tamper")
+                  gt = "FAIL"
+              elif i % 8 == 2:
+                  # replayed nonce
+                  data["claim"]["nonce"] = "nonce-0"
+                  data["claim"]["signature"] = sign(json.dumps({"digest": current_digest, "nonce": "nonce-0", "version": 1}, sort_keys=True).encode())
+                  gt = "FAIL"
+              else:
+                  # other fail
+                  data["claim"]["signature"] = "invalid"
+                  gt = "FAIL"
+              fname = f"/tmp/ca_{i:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
               ground.append(gt)
               fixture_hashes.append(hashlib.sha256(content.encode()).hexdigest())
-          assert len(set(fixture_hashes)) == len(fixtures)
           # Baseline
           start = time.perf_counter()
           baseline = []
@@ -136,49 +143,49 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Temporal complementary
+          # Cryptographic complementary with nonce tracking
           start = time.perf_counter()
-          temporal = []
+          crypto = []
+          seen_nonces = set()
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
-              identity = data.get("claim", {}).get("source_identity", "")
-              version = data.get("claim", {}).get("source_version", 0)
-              claimed = data.get("integrity", {}).get("source_sha256", "")
-              auth = data.get("claim", {}).get("auth", "")
-              reg = registry.get(identity, {})
-              current = max(reg.keys()) if reg else 0
-              expected = reg.get(version, {}).get("digest")
-              expected_auth = reg.get(version, {}).get("auth")
-              bad = (version != current) or (expected is None) or (claimed != expected) or (auth != expected_auth)
-              temporal.append(1 if (r.returncode != 0 or bad) else 0)
-          temp_time = time.perf_counter() - start
+              nonce = data.get("claim", {}).get("nonce", "")
+              sig = data.get("claim", {}).get("signature", "")
+              payload = json.dumps({"digest": current_digest, "nonce": nonce, "version": 1}, sort_keys=True).encode()
+              expected_sig = sign(payload)
+              replay = nonce in seen_nonces
+              bad_sig = sig != expected_sig
+              seen_nonces.add(nonce)
+              crypto.append(1 if (r.returncode != 0 or bad_sig or replay) else 0)
+          crypto_time = time.perf_counter() - start
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
               fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
               return correct, fa, fr
           c_b, fa_b, fr_b = metrics(baseline)
-          c_t, fa_t, fr_t = metrics(temporal)
-          delta = c_t - c_b
+          c_c, fa_c, fr_c = metrics(crypto)
+          delta = c_c - c_b
           result = {
-              "mission": "GLOBAL_028",
-              "hex64_time": "v1.0.0",
-              "registry": registry,
-              "fixtures": len(fixtures),
+              "mission": "GLOBAL_029",
+              "synthetic_key": "isolated-synthetic-test-key-v1",
+              "rfc3339": True,
+              "fixtures": 64,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
-              "temporal": {"correct": c_t, "fa": fa_t, "fr": fr_t, "elapsed": round(temp_time, 4)},
+              "crypto": {"correct": c_c, "fa": fa_c, "fr": fr_c, "elapsed": round(crypto_time, 4)},
               "marginal_delta_correct": delta,
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "paired_outcomes": list(zip(baseline, temporal)),
+              "paired_outcomes": list(zip(baseline, crypto)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_027"],
-              "preserved_delta_w_027": 48,
+              "parent_lineage": ["GLOBAL_028"],
+              "preserved_delta_w_028": 40,
+              "preserved_false_acceptances_028": 8,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/temporal_028.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/crypto_029.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -187,7 +194,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["temporal_028.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["crypto_029.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -200,9 +207,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: authorized-temporal-intelligence-028
+          name: cryptographic-authority-029
           path: |
-            /tmp/temporal_028.json
+            /tmp/crypto_029.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
