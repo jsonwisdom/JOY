@@ -1,0 +1,63 @@
+{
+  "claim_id": "MN_CIVIC_GOPHER_MATH_001",
+  "claim_type": "MN_CIVIC_MEASUREMENT_SCAFFOLD",
+  "scope": {
+    "jurisdiction": "MN",
+    "surface": "CIVIC_GRAPH",
+    "version": "v1",
+    "counties_target": 87,
+    "initial_focus": ["Medicaid_oversight", "OLA_primary_sources", "Stearns_County"]
+  },
+  "doctrine_binding": {
+    "thesis_id": "ALMS_OPERATING_THESIS_V1",
+    "authority": false,
+    "no_fake_green": true
+  },
+  "permanent_negative_control": {
+    "artifact": "docs/mn_civic/packet_v1.md",
+    "pinned_commit": "be73b5cf0b6f51de93da83d4bcee84fe57947f56",
+    "claimed_raw_sha256": "aa85eeefb848f5e23db9c8797015c65d1f44c7a6b4a76afbb9c53712f36e595d",
+    "frozen_observed_raw_sha256": "4c5b8d2ad2528fc64a0f3c9296077afe863dedc89f3f550a12c7c7ec3e5e862f",
+    "status": "MISMATCH_PRESERVED",
+    "note": "Historical GREEN claim does not match observed bytes. Retained as permanent negative control."
+  },
+  "gopher_math_distinctions": {
+    "referrals": {
+      "description": "Cases referred for potential criminal review after credible allegation",
+      "2025_reported": 153,
+      "2026_reported_through_oct29": 736,
+      "source": "DHS OIG Legislative Report Nov 2026",
+      "status": "PUBLIC_REPORT_CITED"
+    },
+    "allegations": {
+      "description": "Credible allegations leading to referral; not yet adjudicated",
+      "status": "DISTINGUISHED_FROM_CONFIRMED"
+    },
+    "confirmed_losses": {
+      "description": "Adjudicated or court-confirmed losses; separate from estimates or extrapolations",
+      "status": "UNKNOWN_UNTIL_PRIMARY_SOURCE",
+      "note": "Public estimates of total exposure vary and are disputed; no figure is treated as confirmed here."
+    },
+    "recoveries": {
+      "description": "Funds recovered, judgments, or repayments",
+      "status": "UNKNOWN_UNTIL_PRIMARY_SOURCE"
+    }
+  },
+  "county_graph_seed": {
+    "total_counties": 87,
+    "seeded": ["Stearns"],
+    "stearns_notes": "Public reporting on county-level fraud prevention team (referrals, savings, overpayments identified); not equated to state Medicaid figures."
+  },
+  "witness_recorded": {
+    "attestation_uid": "0x9e897d2acabc6133f481ebad69c5bbd9dadb5201cc7adce847cab5a00325f0c9",
+    "status": "RECORDED_NOT_REVERIFIED_THIS_RUN",
+    "note": "Independent on-chain verification of Base Sepolia attestation remains open."
+  },
+  "green_state": {
+    "eligible": false,
+    "reason": "SCAFFOLD_AND_NEGATIVE_CONTROL_ONLY",
+    "no_fake_green": true
+  },
+  "lineage": ["MN_CIVIC_PACKET_V1", "GLOBAL_040_R2"],
+  "created": "2026-12-10T13:05:00Z"
+}
