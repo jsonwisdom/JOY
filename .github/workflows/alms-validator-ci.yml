@@ -84,35 +84,34 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Multi-source wisdom holdout
+      - name: Multi-source evidence closure holdout
         run: |
           python3 << 'PY'
           import json, hashlib, subprocess, time, random, os
           from pathlib import Path
-          SEED = 20261218
+          SEED = 20261219
           random.seed(SEED)
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
-          # Independently trusted source digests (multiple authentic)
-          trusted_sources = {
+          # Sorted trusted reference collection bound to source identity
+          trusted_sources = sorted({
               base["integrity"]["source_sha256"],
               hashlib.sha256(b"trusted-alt-1").hexdigest(),
               hashlib.sha256(b"trusted-alt-2").hexdigest()
-          }
+          })
           fixtures = []
           ground = []
           fixture_hashes = []
-          for i in range(128):  # bounded unseen holdout
+          for i in range(128):
               data = json.loads(json.dumps(base))
+              data["receipt_id"] = f"ms-{i:03d}"  # guarantee distinct meaningful fixtures
               if i % 4 == 0:
                   gt = "PASS"
-                  # Use one of the trusted sources
-                  data["integrity"]["source_sha256"] = random.choice(list(trusted_sources))
+                  data["integrity"]["source_sha256"] = trusted_sources[i % len(trusted_sources)]
               else:
                   gt = "FAIL"
-                  # Randomized substitution outside trusted set
                   data["integrity"]["source_sha256"] = hashlib.sha256(f"unseen-sub-{i}".encode()).hexdigest()
               fname = f"/tmp/multi_{i:03d}.json"
-              content = json.dumps(data)
+              content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
               ground.append(gt)
@@ -125,7 +124,7 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Multi-source complementary: accept only trusted source digests
+          # Multi-source complementary
           start = time.perf_counter()
           multi = []
           for f in fixtures:
@@ -144,23 +143,26 @@ jobs:
           c_m, fa_m, fr_m = metrics(multi)
           delta = c_m - c_b
           result = {
-              "mission": "GLOBAL_025",
+              "mission": "GLOBAL_025_R1",
               "seed": SEED,
               "fixtures": 128,
-              "trusted_sources_count": len(trusted_sources),
+              "trusted_sources": trusted_sources,
               "uniqueness_asserted": True,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
               "multi_source": {"correct": c_m, "fa": fa_m, "fr": fr_m, "elapsed": round(multi_time, 4)},
               "marginal_delta_correct": delta,
-              "generalization": "unseen holdout with multiple authentic digests",
+              "fixture_hashes": fixture_hashes,
+              "ground_truth": ground,
+              "paired_outcomes": list(zip(baseline, multi)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
               "parent_lineage": ["GLOBAL_024"],
               "preserved_delta_w_024": 224,
+              "preserved_failed_run": "48544638852",
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/multi_source_025.json").write_text(json.dumps(result, indent=2))
-          print(json.dumps(result, indent=2))
+          Path("/tmp/multi_source_025r1.json").write_text(json.dumps(result, indent=2))
+          print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
       - name: Full SHA-256 manifest of every payload
@@ -168,7 +170,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["multi_source_025.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["multi_source_025r1.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -181,9 +183,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: multi-source-wisdom-025
+          name: multi-source-evidence-025r1
           path: |
-            /tmp/multi_source_025.json
+            /tmp/multi_source_025r1.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
