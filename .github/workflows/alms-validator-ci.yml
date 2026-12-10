@@ -34,3 +34,10 @@ with open("/tmp/tampered_hash.json", "w") as f:
     json.dump(data, f)
 '
           python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_hash.json && exit 1 || exit 0
+      - name: MN_CIVIC known-negative source-byte check at claimed commit
+        run: |
+          CLAIM_COMMIT=be73b5cf0b6f51de93da83d4bcee84fe57947f56
+          EXPECTED=aa85eeefb848f5e23db9c8797015c65d1f44c7a6b4a76afbb9c53712f36e595d
+          curl -sL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
+          ACTUAL=$(sha256sum /tmp/mn.md | awk '{print $1}')
+          if [ "$ACTUAL" = "$EXPECTED" ]; then echo "UNEXPECTED MATCH"; exit 1; else echo "KNOWN NEGATIVE: MISMATCH confirmed"; fi
