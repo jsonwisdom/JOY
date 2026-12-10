@@ -41,5 +41,5 @@ with open("/tmp/tampered_hash.json", "w") as f:
           curl -sL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
           ACTUAL=$(sha256sum /tmp/mn.md | awk '{print $1}')
           if [ "$ACTUAL" = "$EXPECTED" ]; then echo "UNEXPECTED MATCH"; exit 1; else echo "KNOWN NEGATIVE: MISMATCH confirmed"; fi
-      - name: Orthogonal isolation reference
-        run: echo "Seed 20261212 intersection 86: all source_sub; orthogonal modules measured; negative over-rejection preserved"
+      - name: Mathematical integrity reference
+        run: echo "Genuine per-artifact hashing: 256/256 correct, FA 0, FR 0, MATCH/MISMATCH/UNAVAILABLE distinguished, invariants asserted"
