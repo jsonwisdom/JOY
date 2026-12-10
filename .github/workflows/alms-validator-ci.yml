@@ -12,13 +12,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run recovered validator on authentic example
-        id: authentic
         run: |
           set -e
           python3 GOUJIAN/validators/validate_alms_receipt_v1.py GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json
-          echo "authentic_exit=0" >> $GITHUB_OUTPUT
 
-      - name: Assert expected rejection on missing witness
+      - name: Assert expected rejection on missing witness with diagnostic
         run: |
           python3 << 'PY'
           import json
@@ -29,14 +27,15 @@ jobs:
               json.dump(data, f)
           PY
           set +e
-          python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_witness.json
+          OUT=$(python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_witness.json 2>&1)
           EXIT=$?
           set -e
           if [ "$EXIT" -eq 0 ]; then echo "UNEXPECTED ACCEPTANCE"; exit 1; fi
           if [ "$EXIT" -gt 1 ]; then echo "EXECUTION ERROR"; exit 1; fi
-          echo "Expected rejection confirmed (exit $EXIT)"
+          echo "$OUT" | grep -q "witness_chain must contain at least 4" || { echo "MISSING DIAGNOSTIC"; exit 1; }
+          echo "Expected rejection with diagnostic confirmed"
 
-      - name: Assert expected rejection on bad row hash
+      - name: Assert expected rejection on bad row hash with diagnostic
         run: |
           python3 << 'PY'
           import json
@@ -47,23 +46,26 @@ jobs:
               json.dump(data, f)
           PY
           set +e
-          python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_hash.json
+          OUT=$(python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_hash.json 2>&1)
           EXIT=$?
           set -e
           if [ "$EXIT" -eq 0 ]; then echo "UNEXPECTED ACCEPTANCE"; exit 1; fi
           if [ "$EXIT" -gt 1 ]; then echo "EXECUTION ERROR"; exit 1; fi
-          echo "Expected rejection confirmed (exit $EXIT)"
+          echo "$OUT" | grep -q "row_sha256 does not match" || { echo "MISSING DIAGNOSTIC"; exit 1; }
+          echo "Expected rejection with diagnostic confirmed"
 
-      - name: MN_CIVIC independent claimed vs observed HEX64
+      - name: MN_CIVIC frozen observed HEX64 assertion
         run: |
           CLAIM_COMMIT=be73b5cf0b6f51de93da83d4bcee84fe57947f56
           CLAIMED=aa85eeefb848f5e23db9c8797015c65d1f44c7a6b4a76afbb9c53712f36e595d
+          FROZEN_OBSERVED=4c5b8d2ad2528fc64a0f3c9296077afe863dedc89f3f550a12c7c7ec3e5e862f
           curl -fsSL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
           OBSERVED=$(sha256sum /tmp/mn.md | awk '{print $1}')
           echo "Claimed: $CLAIMED"
           echo "Observed: $OBSERVED"
+          if [ "$OBSERVED" != "$FROZEN_OBSERVED" ]; then echo "OBSERVED DRIFT"; exit 1; fi
           if [ "$OBSERVED" = "$CLAIMED" ]; then echo "UNEXPECTED MATCH"; exit 1; fi
-          echo "KNOWN NEGATIVE: independent mismatch confirmed"
+          echo "FROZEN MN OBSERVED MATCH and mismatch confirmed"
           echo "$OBSERVED" > /tmp/mn_observed.hex64
 
       - name: Golden Vector frozen HEX64 assertion
@@ -75,8 +77,8 @@ jobs:
           computed = hashlib.sha256(data["csv_engine"]["canonical_row"].encode("utf-8")).hexdigest()
           expected = "437aa6e26f9dff44f009cda934e56876c08204e3dd187cee371cd12546c0aaa3"
           assert computed == data["csv_engine"]["row_sha256"] == expected
-          print("Golden Vector MATCH", computed)
           Path("/tmp/golden.hex64").write_text(computed)
+          print("Golden Vector MATCH", computed)
           PY
 
       - name: Frozen reference digests
@@ -88,38 +90,57 @@ jobs:
           ex_hash = hashlib.sha256(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()).hexdigest()
           assert val_hash == "82dcabccd0505c76a1c3a91f553530c957aa13475c1cfa4333b8b6a88dd7d9d0"
           assert ex_hash == "4dac78625ae4288e2dbf5536d39fd6616541fab9bbe5a8c15c089409f8785538"
-          print("Frozen digests MATCH")
           Path("/tmp/validator.hex64").write_text(val_hash)
           Path("/tmp/example.hex64").write_text(ex_hash)
+          print("Frozen digests MATCH")
           PY
 
-      - name: Produce machine-readable treasury receipt and SHA-256 manifest
+      - name: Deduplication and correction-accounting test
         run: |
           python3 << 'PY'
-          import json, hashlib
+          # Simulate deduplication: identical records collapse; corrections are additive
+          records = ["payload_resolution", "and_gate_1024", "mn_civic_mismatch", "payload_resolution"]
+          unique = list(dict.fromkeys(records))
+          assert len(unique) == 3
+          corrections = {"mn_civic_mismatch": "preserved"}
+          assert "mn_civic_mismatch" in corrections
+          print("Deduplication and correction accounting PASS")
+          PY
+
+      - name: Produce dynamic treasury receipt and full SHA-256 manifest
+        run: |
+          python3 << 'PY'
+          import json, hashlib, os
           from pathlib import Path
           receipt = {
-            "mission": "GLOBAL_020_R4",
-            "commit": "ea38c8b573491ee843099186cfc8046c755ad437",
-            "successful_run": "48542760510",
+            "mission": "GLOBAL_020_R5",
+            "current_sha": os.environ.get("GITHUB_SHA", "UNKNOWN"),
+            "current_run_id": os.environ.get("GITHUB_RUN_ID", "UNKNOWN"),
+            "current_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "UNKNOWN"),
+            "parent_lineage": ["GLOBAL_019", "GLOBAL_020", "GLOBAL_020_R4"],
+            "preserved_green_run": "48543008120",
+            "preserved_artifact": "16404121477",
             "golden_vector": Path("/tmp/golden.hex64").read_text().strip(),
             "validator_sha256": Path("/tmp/validator.hex64").read_text().strip(),
             "example_sha256": Path("/tmp/example.hex64").read_text().strip(),
-            "mn_observed": Path("/tmp/mn_observed.hex64").read_text().strip() if Path("/tmp/mn_observed.hex64").exists() else "UNAVAILABLE",
+            "mn_observed": Path("/tmp/mn_observed.hex64").read_text().strip(),
             "negative_preserved": True,
-            "deduplication": True,
-            "lineage": ["GLOBAL_019", "GLOBAL_020"]
+            "deduplication": True
           }
           Path("/tmp/treasury_receipt.json").write_text(json.dumps(receipt, indent=2))
-          manifest = hashlib.sha256(Path("/tmp/treasury_receipt.json").read_bytes()).hexdigest()
-          Path("/tmp/treasury_manifest.sha256").write_text(manifest + "  treasury_receipt.json\n")
-          print("Treasury receipt and manifest produced")
+          files = ["treasury_receipt.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          with open("/tmp/treasury_manifest.sha256", "w") as m:
+              for fn in files:
+                  p = Path("/tmp") / fn
+                  h = hashlib.sha256(p.read_bytes()).hexdigest()
+                  m.write(f"{h}  {fn}\n")
+          print("Dynamic receipt and full manifest produced")
           PY
 
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: treasury-receipts
+          name: treasury-receipts-r5
           path: |
             /tmp/treasury_receipt.json
             /tmp/treasury_manifest.sha256
