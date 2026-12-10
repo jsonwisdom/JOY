@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exactly-once authority verifier with durable SQLite nonce store."""
+"""Exactly-once authority verifier with durable SQLite nonce store and transactional integrity."""
 import hashlib
 import hmac
 import json
@@ -18,7 +18,14 @@ def constant_time_compare(a: str, b: str) -> bool:
 
 def get_conn():
     conn = sqlite3.connect(DB_PATH)
-    conn.execute("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, version INTEGER, committed INTEGER)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS nonces (
+        nonce TEXT PRIMARY KEY,
+        version INTEGER,
+        identity TEXT,
+        parent_digest TEXT,
+        committed INTEGER
+    )""")
+    conn.execute("CREATE TABLE IF NOT EXISTS version_state (identity TEXT PRIMARY KEY, current_version INTEGER)")
     conn.commit()
     return conn
 
@@ -27,14 +34,34 @@ def nonce_seen(nonce: str) -> bool:
         row = conn.execute("SELECT 1 FROM nonces WHERE nonce = ?", (nonce,)).fetchone()
         return row is not None
 
-def commit_nonce(nonce: str, version: int):
+def get_current_version(identity: str) -> int:
+    with get_conn() as conn:
+        row = conn.execute("SELECT current_version FROM version_state WHERE identity = ?", (identity,)).fetchone()
+        return row[0] if row else 0
+
+def commit_transaction(nonce: str, version: int, identity: str, parent_digest: str) -> bool:
     with get_conn() as conn:
         try:
-            conn.execute("INSERT INTO nonces (nonce, version, committed) VALUES (?, ?, 1)", (nonce, version))
+            conn.execute("BEGIN")
+            # Reject if nonce already exists
+            if conn.execute("SELECT 1 FROM nonces WHERE nonce = ?", (nonce,)).fetchone():
+                conn.rollback()
+                return False
+            # Enforce version progression
+            current = conn.execute("SELECT current_version FROM version_state WHERE identity = ?", (identity,)).fetchone()
+            current_ver = current[0] if current else 0
+            if version <= current_ver:
+                conn.rollback()
+                return False
+            conn.execute("INSERT INTO nonces (nonce, version, identity, parent_digest, committed) VALUES (?, ?, ?, ?, 1)",
+                         (nonce, version, identity, parent_digest))
+            conn.execute("INSERT OR REPLACE INTO version_state (identity, current_version) VALUES (?, ?)",
+                         (identity, version))
             conn.commit()
             return True
         except sqlite3.IntegrityError:
-            return False  # explicit duplicate rejection
+            conn.rollback()
+            return False
 
 def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) -> bool:
     claim = data.get("claim", {})
@@ -52,8 +79,11 @@ def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) ->
         "timestamp": ts
     }, sort_keys=True).encode()
     expected_sig = sign(payload)
+    # Validation before mutation
     if not constant_time_compare(sig, expected_sig):
         return False
     if nonce_seen(nonce):
         return False
-    return commit_nonce(nonce, version)
+    if version <= get_current_version(identity):
+        return False
+    return commit_transaction(nonce, version, identity, parent_digest)
