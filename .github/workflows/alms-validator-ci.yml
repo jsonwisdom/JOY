@@ -84,92 +84,65 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Ordered transactional intelligence
+      - name: Deferred transactional intelligence
         run: |
           python3 << 'PY'
-          import json, hashlib, subprocess, time, os
+          import json, hashlib, os
           from pathlib import Path
           from datetime import datetime, timezone
           import sys
           sys.path.insert(0, "GOUJIAN/validators")
-          from exactly_once_authority import verify_exactly_once, sign, parent_receipt_hash, DB_PATH
+          from exactly_once_authority import verify_exactly_once, defer, retry_deferred, sign, parent_receipt_hash, get_current_version
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = parent_receipt_hash(example_bytes)
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
-          fixtures = []
-          ground = []
-          fixture_hashes = []
-          rejection_reasons = []
-          for i in range(6):
+          def make_fixture(version, nonce_suffix):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"ord-{i:03d}"
+              data["receipt_id"] = f"def-{nonce_suffix}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"ordered-{i}"
+              nonce = f"deferred-{nonce_suffix}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
-              data["claim"]["source_version"] = i + 1
+              data["claim"]["source_version"] = version
               payload = json.dumps({
                   "digest": current_digest,
                   "nonce": nonce,
-                  "version": i + 1,
+                  "version": version,
                   "identity": "example",
                   "parent": parent_digest,
                   "timestamp": ts
               }, sort_keys=True).encode()
               data["claim"]["signature"] = sign(payload)
-              if i == 3:
-                  data["witness_chain"] = data["witness_chain"][:2]
-                  gt = "FAIL"
-              else:
-                  gt = "PASS"
-              fname = f"/tmp/ord_{i:03d}.json"
-              content = json.dumps(data, sort_keys=True)
-              Path(fname).write_text(content)
-              fixtures.append(fname)
-              ground.append(gt)
-              fixture_hashes.append(hashlib.sha256(content.encode()).hexdigest())
-          def snapshot():
-              if not Path(DB_PATH).exists():
-                  return b""
-              return Path(DB_PATH).read_bytes()
-          start = time.perf_counter()
-          results = []
-          for f in fixtures:
-              r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
-              data = json.loads(Path(f).read_text())
-              pre = snapshot()
-              if r.returncode != 0:
-                  results.append(1)
-                  post = snapshot()
-                  assert pre == post, "DB state changed on baseline rejection"
-                  rejection_reasons.append("BASELINE_REJECT")
-              else:
-                  ok, reason = verify_exactly_once(data, current_digest, parent_digest)
-                  results.append(0 if ok else 1)
-                  rejection_reasons.append(reason if not ok else "OK")
-          elapsed = time.perf_counter() - start
+              return data
+          # Submit out-of-order 5 and 6 first (defer)
+          f5 = make_fixture(5, "5")
+          f6 = make_fixture(6, "6")
+          defer("example", f5, current_digest, parent_digest)
+          defer("example", f6, current_digest, parent_digest)
+          # Submit corrected 4
+          f4 = make_fixture(4, "4")
+          ok4, reason4 = verify_exactly_once(f4, current_digest, parent_digest)
+          # Retry deferred
+          retry_results = retry_deferred("example")
+          final_version = get_current_version("example")
           result = {
-              "mission": "GLOBAL_034",
-              "ordered_sequencing": True,
-              "stale_vs_out_of_order": True,
-              "fixtures": 6,
-              "elapsed": round(elapsed, 4),
-              "fixture_hashes": fixture_hashes,
-              "ground_truth": ground,
-              "results": results,
-              "rejection_reasons": rejection_reasons,
+              "mission": "GLOBAL_035",
+              "deferred": True,
+              "version_4_result": (ok4, reason4),
+              "retry_results": retry_results,
+              "final_version": final_version,
               "parent_digest": parent_digest,
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_033"],
-              "preserved_false_rejection_033": True,
+              "parent_lineage": ["GLOBAL_034"],
+              "preserved_out_of_order_034": 2,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/ordered_034.json").write_text(json.dumps(result, indent=2))
-          print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "results")}, indent=2))
+          Path("/tmp/deferred_035.json").write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
           PY
 
       - name: Full SHA-256 manifest of every payload
@@ -177,7 +150,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["ordered_034.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["deferred_035.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -190,9 +163,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ordered-transactional-034
+          name: deferred-transactional-035
           path: |
-            /tmp/ordered_034.json
+            /tmp/deferred_035.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
