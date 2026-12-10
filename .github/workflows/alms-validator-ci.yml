@@ -10,57 +10,66 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Run recovered validator on authentic example
         run: python3 GOUJIAN/validators/validate_alms_receipt_v1.py GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json
+
       - name: Assert failure on missing witness
         run: |
-          python3 -c '
-import json
-with open("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json") as f:
-    data = json.load(f)
-data["witness_chain"] = data["witness_chain"][:3]
-with open("/tmp/tampered_witness.json", "w") as f:
-    json.dump(data, f)
-'
+          python3 << 'PY'
+          import json
+          with open("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json") as f:
+              data = json.load(f)
+          data["witness_chain"] = data["witness_chain"][:3]
+          with open("/tmp/tampered_witness.json", "w") as f:
+              json.dump(data, f)
+          PY
           python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_witness.json && exit 1 || exit 0
+
       - name: Assert failure on bad row hash
         run: |
-          python3 -c '
-import json
-with open("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json") as f:
-    data = json.load(f)
-data["csv_engine"]["row_sha256"] = "0000000000000000000000000000000000000000000000000000000000000000"
-with open("/tmp/tampered_hash.json", "w") as f:
-    json.dump(data, f)
-'
+          python3 << 'PY'
+          import json
+          with open("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json") as f:
+              data = json.load(f)
+          data["csv_engine"]["row_sha256"] = "0000000000000000000000000000000000000000000000000000000000000000"
+          with open("/tmp/tampered_hash.json", "w") as f:
+              json.dump(data, f)
+          PY
           python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered_hash.json && exit 1 || exit 0
-      - name: MN_CIVIC known-negative source-byte check at claimed commit
+
+      - name: MN_CIVIC known-negative exact pinned-byte verification
         run: |
           CLAIM_COMMIT=be73b5cf0b6f51de93da83d4bcee84fe57947f56
           EXPECTED=aa85eeefb848f5e23db9c8797015c65d1f44c7a6b4a76afbb9c53712f36e595d
-          curl -sL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
+          curl -fsSL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
           ACTUAL=$(sha256sum /tmp/mn.md | awk '{print $1}')
-          if [ "$ACTUAL" = "$EXPECTED" ]; then echo "UNEXPECTED MATCH"; exit 1; else echo "KNOWN NEGATIVE: MISMATCH confirmed (actual $ACTUAL)"; fi
-      - name: Golden Vector executable regression with actual HEX64
+          if [ "$ACTUAL" = "$EXPECTED" ]; then echo "UNEXPECTED MATCH"; exit 1; fi
+          echo "KNOWN NEGATIVE CONFIRMED: $ACTUAL"
+
+      - name: Golden Vector frozen HEX64 assertion
         run: |
-          python3 -c '
-import json, hashlib
-from pathlib import Path
-data = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
-canon = data["csv_engine"]["canonical_row"]
-recorded = data["csv_engine"]["row_sha256"]
-computed = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-assert computed == recorded == "437aa6e26f9dff44f009cda934e56876c08204e3dd187cee371cd12546c0aaa3", f"Golden Vector failed: {computed}"
-print("Golden Vector receipt CANON MATCH:", computed)
-'
-      - name: Treasury validation with actual digests
+          python3 << 'PY'
+          import json, hashlib
+          from pathlib import Path
+          data = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
+          computed = hashlib.sha256(data["csv_engine"]["canonical_row"].encode("utf-8")).hexdigest()
+          expected = "437aa6e26f9dff44f009cda934e56876c08204e3dd187cee371cd12546c0aaa3"
+          assert computed == data["csv_engine"]["row_sha256"] == expected
+          print("Golden Vector MATCH", computed)
+          PY
+
+      - name: Frozen reference digests for validator and example
         run: |
-          python3 -c '
-import hashlib
-from pathlib import Path
-val = Path("GOUJIAN/validators/validate_alms_receipt_v1.py").read_bytes()
-example = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
-print("Validator SHA256:", hashlib.sha256(val).hexdigest())
-print("Example SHA256:", hashlib.sha256(example).hexdigest())
-print("Treasury lineage enforced; negative results preserved; no duplicate engines")
-'
+          python3 << 'PY'
+          import hashlib
+          from pathlib import Path
+          val_hash = hashlib.sha256(Path("GOUJIAN/validators/validate_alms_receipt_v1.py").read_bytes()).hexdigest()
+          ex_hash = hashlib.sha256(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()).hexdigest()
+          print("Validator", val_hash)
+          print("Example", ex_hash)
+          # Frozen references from independent local measurement
+          assert val_hash == "82dcabccd0505c76a1c3a91f553530c957aa13475c1cfa4333b8b6a88dd7d9d0"
+          assert ex_hash == "4dac78625ae4288e2dbf5536d39fd6616541fab9bbe5a8c15c089409f8785538"
+          print("Frozen reference digests MATCH")
+          PY
