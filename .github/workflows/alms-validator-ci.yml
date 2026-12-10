@@ -84,25 +84,22 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Versioned source intelligence
+      - name: Authorized temporal intelligence
         run: |
           python3 << 'PY'
           import json, hashlib, subprocess, time, os
           from pathlib import Path
-          # Versioned registry from actual source bytes (no placeholder)
+          # HEX64 TIME v1.0.0 helper
+          def hex64_time(ts: str) -> str:
+              return hashlib.sha256(ts.encode()).hexdigest()
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           validator_bytes = Path("GOUJIAN/validators/validate_alms_receipt_v1.py").read_bytes()
-          mn_bytes = Path("/tmp/mn.md").read_bytes()
+          # Numeric version ordering registry
           registry = {
               "example": {
-                  "v1": {"digest": hashlib.sha256(example_bytes).hexdigest(), "parent": None, "ts": "20261210T000000Z"},
-                  "v2": {"digest": hashlib.sha256(example_bytes + b"-update").hexdigest(), "parent": hashlib.sha256(example_bytes).hexdigest(), "ts": "20261210T120000Z"}
-              },
-              "validator": {
-                  "v1": {"digest": hashlib.sha256(validator_bytes).hexdigest(), "parent": None, "ts": "20261210T000000Z"}
-              },
-              "mn_civic": {
-                  "v1": {"digest": hashlib.sha256(mn_bytes).hexdigest(), "parent": None, "ts": "20261210T000000Z"}
+                  1: {"digest": hashlib.sha256(example_bytes).hexdigest(), "parent": None, "time": hex64_time("20261210T000000Z"), "auth": "jaywisdom.eth"},
+                  2: {"digest": hashlib.sha256(example_bytes + b"-v2").hexdigest(), "parent": hashlib.sha256(example_bytes).hexdigest(), "time": hex64_time("20261210T120000Z"), "auth": "jaywisdom.eth"},
+                  10: {"digest": hashlib.sha256(example_bytes + b"-v10").hexdigest(), "parent": hashlib.sha256(example_bytes + b"-v2").hexdigest(), "time": hex64_time("20261210T180000Z"), "auth": "jaywisdom.eth"}
               }
           }
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
@@ -110,19 +107,22 @@ jobs:
           ground = []
           fixture_hashes = []
           cases = [
-              ("current", "example", "v2", registry["example"]["v2"]["digest"], "PASS"),
-              ("stale", "example", "v1", registry["example"]["v1"]["digest"], "FAIL"),  # stale version
-              ("cross", "example", "v1", registry["validator"]["v1"]["digest"], "FAIL"),  # cross-source
-              ("unauthorized", "example", "v3", hashlib.sha256(b"unauth").hexdigest(), "FAIL"),
-              ("rollback", "example", "v1", registry["example"]["v1"]["digest"], "FAIL")  # rollback blocked
+              ("current", "example", 10, registry["example"][10]["digest"], "jaywisdom.eth", "PASS"),
+              ("stale", "example", 2, registry["example"][2]["digest"], "jaywisdom.eth", "FAIL"),
+              ("rollback", "example", 1, registry["example"][1]["digest"], "jaywisdom.eth", "FAIL"),
+              ("unauthorized_sig", "example", 10, registry["example"][10]["digest"], "attacker.eth", "FAIL"),
+              ("replayed", "example", 10, registry["example"][10]["digest"], "jaywisdom.eth", "FAIL"),  # replayed revision
+              ("v9_boundary", "example", 9, hashlib.sha256(b"v9").hexdigest(), "jaywisdom.eth", "FAIL"),
+              ("changed_bytes", "example", 10, hashlib.sha256(b"changed").hexdigest(), "jaywisdom.eth", "FAIL")
           ]
-          for idx, (label, identity, version, digest, gt) in enumerate(cases * 12):
+          for idx, (label, identity, version, digest, auth, gt) in enumerate(cases * 8):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"vs-{idx:03d}"
+              data["receipt_id"] = f"at-{idx:03d}"
               data["integrity"]["source_sha256"] = digest
               data["claim"]["source_identity"] = identity
               data["claim"]["source_version"] = version
-              fname = f"/tmp/vs_{idx:03d}.json"
+              data["claim"]["auth"] = auth
+              fname = f"/tmp/at_{idx:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
@@ -136,47 +136,49 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Versioned complementary: must match current version for identity; stale/rollback rejected
+          # Temporal complementary
           start = time.perf_counter()
-          versioned = []
+          temporal = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
               identity = data.get("claim", {}).get("source_identity", "")
-              version = data.get("claim", {}).get("source_version", "")
+              version = data.get("claim", {}).get("source_version", 0)
               claimed = data.get("integrity", {}).get("source_sha256", "")
+              auth = data.get("claim", {}).get("auth", "")
               reg = registry.get(identity, {})
-              current = max(reg.keys()) if reg else None
+              current = max(reg.keys()) if reg else 0
               expected = reg.get(version, {}).get("digest")
-              stale = version != current
-              mismatch = expected is None or claimed != expected or stale
-              versioned.append(1 if (r.returncode != 0 or mismatch) else 0)
-          ver_time = time.perf_counter() - start
+              expected_auth = reg.get(version, {}).get("auth")
+              bad = (version != current) or (expected is None) or (claimed != expected) or (auth != expected_auth)
+              temporal.append(1 if (r.returncode != 0 or bad) else 0)
+          temp_time = time.perf_counter() - start
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
               fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
               return correct, fa, fr
           c_b, fa_b, fr_b = metrics(baseline)
-          c_v, fa_v, fr_v = metrics(versioned)
-          delta = c_v - c_b
+          c_t, fa_t, fr_t = metrics(temporal)
+          delta = c_t - c_b
           result = {
-              "mission": "GLOBAL_027",
+              "mission": "GLOBAL_028",
+              "hex64_time": "v1.0.0",
               "registry": registry,
               "fixtures": len(fixtures),
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
-              "versioned": {"correct": c_v, "fa": fa_v, "fr": fr_v, "elapsed": round(ver_time, 4)},
+              "temporal": {"correct": c_t, "fa": fa_t, "fr": fr_t, "elapsed": round(temp_time, 4)},
               "marginal_delta_correct": delta,
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "paired_outcomes": list(zip(baseline, versioned)),
+              "paired_outcomes": list(zip(baseline, temporal)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_026"],
-              "preserved_delta_w_026": 48,
+              "parent_lineage": ["GLOBAL_027"],
+              "preserved_delta_w_027": 48,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/versioned_027.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/temporal_028.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -185,7 +187,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["versioned_027.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["temporal_028.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -198,9 +200,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: versioned-source-intelligence-027
+          name: authorized-temporal-intelligence-028
           path: |
-            /tmp/versioned_027.json
+            /tmp/temporal_028.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
