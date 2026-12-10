@@ -16,6 +16,10 @@ def sign(payload: bytes) -> str:
 def constant_time_compare(a: str, b: str) -> bool:
     return hmac.compare_digest(a.encode() if isinstance(a, str) else a, b.encode() if isinstance(b, str) else b)
 
+def parent_receipt_hash(parent_bytes: bytes) -> str:
+    """Actual parent receipt hashing."""
+    return hashlib.sha256(parent_bytes).hexdigest()
+
 def migrate_schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS nonces (
         nonce TEXT PRIMARY KEY,
@@ -25,7 +29,6 @@ def migrate_schema(conn):
         committed INTEGER
     )""")
     conn.execute("CREATE TABLE IF NOT EXISTS version_state (identity TEXT PRIMARY KEY, current_version INTEGER)")
-    # Schema migration: add columns if missing (idempotent)
     cols = {row[1] for row in conn.execute("PRAGMA table_info(nonces)").fetchall()}
     if "parent_digest" not in cols:
         conn.execute("ALTER TABLE nonces ADD COLUMN parent_digest TEXT")
@@ -87,7 +90,6 @@ def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) ->
         "timestamp": ts
     }, sort_keys=True).encode()
     expected_sig = sign(payload)
-    # Validation before mutation
     if not constant_time_compare(sig, expected_sig):
         return False, "BAD_SIGNATURE"
     if nonce_seen(nonce):
