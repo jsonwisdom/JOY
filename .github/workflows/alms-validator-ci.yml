@@ -96,13 +96,16 @@ jobs:
       - name: Surgical repair actual execution
         run: python3 GOUJIAN/tests/cumulative_regression.py
 
+      - name: MN CIVIC 001 Gopher Math regression
+        run: python3 GOUJIAN/tests/mn_civic_regression.py
+
       - name: Full SHA-256 manifest of every payload
         if: always()
         run: |
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["surgical_repair_040r2.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["surgical_repair_040r2.json", "mn_civic_001.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -116,9 +119,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: surgical-repair-040r2
+          name: mn-civic-001
           path: |
             /tmp/surgical_repair_040r2.json
+            /tmp/mn_civic_001.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
