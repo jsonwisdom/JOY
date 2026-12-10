@@ -84,7 +84,7 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Experimental closure cumulative suite
+      - name: Experimental closure repair
         run: |
           python3 << 'PY'
           import json, hashlib, os, sqlite3, time
@@ -92,18 +92,19 @@ jobs:
           from datetime import datetime, timezone
           import sys
           sys.path.insert(0, "GOUJIAN/validators")
-          from exactly_once_authority import verify_exactly_once, defer, retry_deferred, sign, parent_receipt_hash, get_current_version, DB_PATH
+          import exactly_once_authority as eoa
+          from exactly_once_authority import verify_exactly_once, defer, retry_deferred, sign, parent_receipt_hash, get_current_version
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = parent_receipt_hash(example_bytes)
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           def make_fixture(version, nonce_suffix, fail_baseline=False):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"close-{nonce_suffix}"
+              data["receipt_id"] = f"rep-{nonce_suffix}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"closure-{nonce_suffix}"
+              nonce = f"repair-{nonce_suffix}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = version
@@ -119,42 +120,55 @@ jobs:
               if fail_baseline:
                   data["witness_chain"] = data["witness_chain"][:2]
               return data
-          timings = []
+          trial_results = []
           for trial in range(3):
+              db_path = f"/tmp/trial_{trial}.db"
+              eoa.set_db_path(db_path)
+              Path(db_path).unlink(missing_ok=True)
+              initial_version = get_current_version("example")
               start = time.perf_counter()
-              for v in (1, 2, 3):
-                  ok, reason = verify_exactly_once(make_fixture(v, f"{trial}-{v}"), current_digest, parent_digest)
-                  assert ok, reason
-              # Baseline-invalid rejection
-              invalid = make_fixture(4, f"{trial}-invalid", fail_baseline=True)
-              # Defer and complete
-              defer("example", make_fixture(5, f"{trial}-5"), current_digest, parent_digest)
-              defer("example", make_fixture(6, f"{trial}-6"), current_digest, parent_digest)
-              ok4, reason4 = verify_exactly_once(make_fixture(4, f"{trial}-4"), current_digest, parent_digest)
-              retry_deferred("example")
-              timings.append(round(time.perf_counter() - start, 4))
-          final_version = get_current_version("example")
-          with sqlite3.connect(DB_PATH) as conn:
-              nonce_count = conn.execute("SELECT COUNT(*) FROM nonces").fetchone()[0]
-              deferred_count = conn.execute("SELECT COUNT(*) FROM deferred").fetchone()[0]
+              try:
+                  for v in (1, 2, 3):
+                      ok, reason = verify_exactly_once(make_fixture(v, f"{trial}-{v}"), current_digest, parent_digest)
+                      assert ok, reason
+                  # Baseline-invalid
+                  invalid = make_fixture(4, f"{trial}-invalid", fail_baseline=True)
+                  # Defer and complete
+                  defer("example", make_fixture(5, f"{trial}-5"), current_digest, parent_digest)
+                  defer("example", make_fixture(6, f"{trial}-6"), current_digest, parent_digest)
+                  ok4, reason4 = verify_exactly_once(make_fixture(4, f"{trial}-4"), current_digest, parent_digest)
+                  retry_deferred("example")
+                  final_version = get_current_version("example")
+                  with sqlite3.connect(db_path) as conn:
+                      nonce_count = conn.execute("SELECT COUNT(*) FROM nonces").fetchone()[0]
+                      deferred_count = conn.execute("SELECT COUNT(*) FROM deferred").fetchone()[0]
+                  elapsed = round(time.perf_counter() - start, 4)
+                  trial_results.append({
+                      "trial": trial,
+                      "initial_version": initial_version,
+                      "final_version": final_version,
+                      "committed_nonces": nonce_count,
+                      "remaining_deferred": deferred_count,
+                      "elapsed": elapsed,
+                      "ok": final_version == 6 and nonce_count == 6 and deferred_count == 0
+                  })
+              except Exception as e:
+                  trial_results.append({"trial": trial, "error": str(e)})
           result = {
-              "mission": "GLOBAL_038",
-              "cumulative_suite": "032-037",
-              "timings": timings,
-              "final_version": final_version,
-              "committed_nonces": nonce_count,
-              "remaining_deferred": deferred_count,
+              "mission": "GLOBAL_038_R1",
+              "trial_results": trial_results,
               "parent_digest": parent_digest,
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_037"],
-              "preserved_nonces_037": 6,
-              "preserved_pending_037": 0,
-              "preserved_runtime_037": "40.2ms",
+              "parent_lineage": ["GLOBAL_038"],
+              "preserved_green_037": "48550078778",
+              "preserved_failed_038": "48550320575",
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/experimental_closure_038.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/closure_repair_038r1.json").write_text(json.dumps(result, indent=2))
           print(json.dumps(result, indent=2))
+          # Assert all trials passed
+          assert all(t.get("ok") for t in trial_results), "One or more trials failed"
           PY
 
       - name: Full SHA-256 manifest of every payload
@@ -162,7 +176,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["experimental_closure_038.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["closure_repair_038r1.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -175,9 +189,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: experimental-closure-038
+          name: experimental-closure-repair-038r1
           path: |
-            /tmp/experimental_closure_038.json
+            /tmp/closure_repair_038r1.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
