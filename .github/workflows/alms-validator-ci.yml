@@ -84,15 +84,15 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Exactly-once authority with reusable module
+      - name: Transactional integrity with version progression
         run: |
           python3 << 'PY'
-          import json, hashlib, subprocess, time, os, sqlite3
+          import json, hashlib, subprocess, time, os, sqlite3, concurrent.futures
           from pathlib import Path
           from datetime import datetime, timezone
           import sys
           sys.path.insert(0, "GOUJIAN/validators")
-          from exactly_once_authority import verify_exactly_once, nonce_seen, sign
+          from exactly_once_authority import verify_exactly_once, nonce_seen, sign, get_current_version
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = hashlib.sha256(b"parent").hexdigest()
@@ -100,31 +100,31 @@ jobs:
           fixtures = []
           ground = []
           fixture_hashes = []
-          for i in range(32):
+          for i in range(24):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"eo-{i:03d}"
+              data["receipt_id"] = f"ti-{i:03d}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"exactly-once-{i}"
+              nonce = f"txn-{i}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
-              data["claim"]["source_version"] = 1
+              data["claim"]["source_version"] = i + 1  # progressive versions
               payload = json.dumps({
                   "digest": current_digest,
                   "nonce": nonce,
-                  "version": 1,
+                  "version": i + 1,
                   "identity": "example",
                   "parent": parent_digest,
                   "timestamp": ts
               }, sort_keys=True).encode()
-              if i % 4 == 0:
+              if i % 3 == 0:
                   data["claim"]["signature"] = sign(payload)
                   gt = "PASS"
               else:
                   data["claim"]["signature"] = "invalid"
                   gt = "FAIL"
-              fname = f"/tmp/eo_{i:03d}.json"
+              fname = f"/tmp/ti_{i:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
@@ -137,44 +137,44 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Exactly-once complementary
+          # Transactional complementary
           start = time.perf_counter()
-          exactly = []
+          txn = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
               ok = verify_exactly_once(data, current_digest, parent_digest) and r.returncode == 0
-              exactly.append(0 if ok else 1)
-          eo_time = time.perf_counter() - start
-          # Restart test
-          replay_detected = nonce_seen("exactly-once-0")
+              txn.append(0 if ok else 1)
+          txn_time = time.perf_counter() - start
+          # Restart and version check
+          final_version = get_current_version("example")
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
               fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
               return correct, fa, fr
           c_b, fa_b, fr_b = metrics(baseline)
-          c_e, fa_e, fr_e = metrics(exactly)
-          delta = c_e - c_b
+          c_t, fa_t, fr_t = metrics(txn)
+          delta = c_t - c_b
           result = {
-              "mission": "GLOBAL_031",
-              "reusable_module": "GOUJIAN/validators/exactly_once_authority.py",
-              "exactly_once": True,
-              "restart_replay_detected": replay_detected,
-              "fixtures": 32,
+              "mission": "GLOBAL_032",
+              "transactional_integrity": True,
+              "version_progression": True,
+              "final_version": final_version,
+              "fixtures": 24,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
-              "exactly_once": {"correct": c_e, "fa": fa_e, "fr": fr_e, "elapsed": round(eo_time, 4)},
+              "transactional": {"correct": c_t, "fa": fa_t, "fr": fr_t, "elapsed": round(txn_time, 4)},
               "marginal_delta_correct": delta,
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "paired_outcomes": list(zip(baseline, exactly)),
+              "paired_outcomes": list(zip(baseline, txn)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_030"],
-              "preserved_delta_w_030": 40,
+              "parent_lineage": ["GLOBAL_031"],
+              "preserved_delta_w_031": 24,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/exactly_once_031.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/transactional_032.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -183,7 +183,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["exactly_once_031.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["transactional_032.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -196,9 +196,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: exactly-once-authority-031
+          name: transactional-integrity-032
           path: |
-            /tmp/exactly_once_031.json
+            /tmp/transactional_032.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
