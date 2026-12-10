@@ -56,7 +56,7 @@ def get_current_version(identity: str) -> int:
         row = conn.execute("SELECT current_version FROM version_state WHERE identity = ?", (identity,)).fetchone()
         return row[0] if row else 0
 
-def commit_transaction(nonce: str, version: int, identity: str, parent_digest: str) -> tuple:
+def commit_transaction(nonce: str, version: int, identity: str, parent_digest: str, deferred_id=None) -> tuple:
     with get_conn() as conn:
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -75,6 +75,8 @@ def commit_transaction(nonce: str, version: int, identity: str, parent_digest: s
                          (nonce, version, identity, parent_digest))
             conn.execute("INSERT OR REPLACE INTO version_state (identity, current_version) VALUES (?, ?)",
                          (identity, version))
+            if deferred_id is not None:
+                conn.execute("DELETE FROM deferred WHERE id = ?", (deferred_id,))
             conn.commit()
             return True, "COMMITTED"
         except sqlite3.IntegrityError as e:
@@ -86,13 +88,19 @@ def commit_transaction(nonce: str, version: int, identity: str, parent_digest: s
 
 def defer(identity: str, data: dict, expected_digest: str, parent_digest: str) -> tuple:
     with get_conn() as conn:
-        count = conn.execute("SELECT COUNT(*) FROM deferred WHERE identity = ?", (identity,)).fetchone()[0]
-        if count >= MAX_DEFERRED:
-            return False, "OVERFLOW_REJECTED"
-        conn.execute("INSERT INTO deferred (identity, data, expected_digest, parent_digest) VALUES (?, ?, ?, ?)",
-                     (identity, json.dumps(data), expected_digest, parent_digest))
-        conn.commit()
-        return True, "DEFERRED"
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            count = conn.execute("SELECT COUNT(*) FROM deferred WHERE identity = ?", (identity,)).fetchone()[0]
+            if count >= MAX_DEFERRED:
+                conn.rollback()
+                return False, "OVERFLOW_REJECTED"
+            conn.execute("INSERT INTO deferred (identity, data, expected_digest, parent_digest) VALUES (?, ?, ?, ?)",
+                         (identity, json.dumps(data), expected_digest, parent_digest))
+            conn.commit()
+            return True, "DEFERRED"
+        except sqlite3.Error as e:
+            conn.rollback()
+            return False, f"DB_ERROR:{e}"
 
 def retry_deferred(identity: str) -> list:
     with get_conn() as conn:
@@ -100,15 +108,11 @@ def retry_deferred(identity: str) -> list:
     results = []
     for row_id, data_str, expected_digest, parent_digest in rows:
         data = json.loads(data_str)
-        ok, reason = verify_exactly_once(data, expected_digest, parent_digest)
+        ok, reason = verify_exactly_once(data, expected_digest, parent_digest, deferred_id=row_id)
         results.append((ok, reason))
-        if ok:
-            with get_conn() as conn:
-                conn.execute("DELETE FROM deferred WHERE id = ?", (row_id,))
-                conn.commit()
     return results
 
-def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) -> tuple:
+def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str, deferred_id=None) -> tuple:
     claim = data.get("claim", {})
     nonce = claim.get("nonce", "")
     version = claim.get("source_version", 0)
@@ -128,4 +132,4 @@ def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) ->
         return False, "BAD_SIGNATURE"
     if nonce_seen(nonce):
         return False, "NONCE_REPLAY"
-    return commit_transaction(nonce, version, identity, parent_digest)
+    return commit_transaction(nonce, version, identity, parent_digest, deferred_id)
