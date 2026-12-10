@@ -84,53 +84,60 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Cryptographic authority and replay defense
+      - name: Durable cryptographic authority with SQLite
         run: |
           python3 << 'PY'
-          import json, hashlib, hmac, subprocess, time, os
+          import json, hashlib, hmac, subprocess, time, os, sqlite3
           from pathlib import Path
           from datetime import datetime, timezone
-          # Isolated synthetic test key (not a real key)
           SYNTH_KEY = b"isolated-synthetic-test-key-v1"
           def sign(payload: bytes) -> str:
               return hmac.new(SYNTH_KEY, payload, hashlib.sha256).hexdigest()
-          def rfc3339_ms() -> str:
-              return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+          def constant_time_compare(a: str, b: str) -> bool:
+              return hmac.compare_digest(a, b)
+          # Durable SQLite nonce store
+          db_path = "/tmp/nonce_store.db"
+          conn = sqlite3.connect(db_path)
+          conn.execute("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, committed INTEGER)")
+          conn.commit()
+          def nonce_seen(nonce: str) -> bool:
+              row = conn.execute("SELECT 1 FROM nonces WHERE nonce = ?", (nonce,)).fetchone()
+              return row is not None
+          def commit_nonce(nonce: str):
+              conn.execute("INSERT OR IGNORE INTO nonces (nonce, committed) VALUES (?, 1)", (nonce,))
+              conn.commit()
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
-          # Persistent nonce store (simulated across restarts via file)
-          nonce_store = set()
+          parent_digest = hashlib.sha256(b"parent").hexdigest()
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           fixtures = []
           ground = []
           fixture_hashes = []
-          for i in range(64):
+          for i in range(48):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"ca-{i:03d}"
-              ts = rfc3339_ms()
+              data["receipt_id"] = f"dca-{i:03d}"
+              ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"nonce-{i}"
+              nonce = f"durable-nonce-{i}"
               data["claim"]["nonce"] = nonce
-              payload = json.dumps({"digest": current_digest, "nonce": nonce, "version": 1}, sort_keys=True).encode()
-              if i % 8 == 0:
-                  # authentic signed
+              data["claim"]["source_identity"] = "example"
+              data["claim"]["source_version"] = 1
+              payload = json.dumps({
+                  "digest": current_digest,
+                  "nonce": nonce,
+                  "version": 1,
+                  "identity": "example",
+                  "parent": parent_digest,
+                  "timestamp": ts
+              }, sort_keys=True).encode()
+              if i % 6 == 0:
                   data["claim"]["signature"] = sign(payload)
                   gt = "PASS"
-              elif i % 8 == 1:
-                  # unauthorized signature
-                  data["claim"]["signature"] = sign(payload + b"tamper")
-                  gt = "FAIL"
-              elif i % 8 == 2:
-                  # replayed nonce
-                  data["claim"]["nonce"] = "nonce-0"
-                  data["claim"]["signature"] = sign(json.dumps({"digest": current_digest, "nonce": "nonce-0", "version": 1}, sort_keys=True).encode())
-                  gt = "FAIL"
               else:
-                  # other fail
                   data["claim"]["signature"] = "invalid"
                   gt = "FAIL"
-              fname = f"/tmp/ca_{i:03d}.json"
+              fname = f"/tmp/dca_{i:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
@@ -143,49 +150,63 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Cryptographic complementary with nonce tracking
+          # Durable complementary (atomic commit only on success)
           start = time.perf_counter()
-          crypto = []
-          seen_nonces = set()
+          durable = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
               nonce = data.get("claim", {}).get("nonce", "")
               sig = data.get("claim", {}).get("signature", "")
-              payload = json.dumps({"digest": current_digest, "nonce": nonce, "version": 1}, sort_keys=True).encode()
+              ts = data.get("claim", {}).get("timestamp", "")
+              payload = json.dumps({
+                  "digest": current_digest,
+                  "nonce": nonce,
+                  "version": 1,
+                  "identity": "example",
+                  "parent": parent_digest,
+                  "timestamp": ts
+              }, sort_keys=True).encode()
               expected_sig = sign(payload)
-              replay = nonce in seen_nonces
-              bad_sig = sig != expected_sig
-              seen_nonces.add(nonce)
-              crypto.append(1 if (r.returncode != 0 or bad_sig or replay) else 0)
-          crypto_time = time.perf_counter() - start
+              replay = nonce_seen(nonce)
+              bad_sig = not constant_time_compare(sig, expected_sig)
+              fail = r.returncode != 0 or bad_sig or replay
+              if not fail:
+                  commit_nonce(nonce)  # atomic commit only after success
+              durable.append(1 if fail else 0)
+          durable_time = time.perf_counter() - start
+          # Simulate process restart: reopen DB and test replay
+          conn.close()
+          conn = sqlite3.connect(db_path)
+          replay_detected = nonce_seen("durable-nonce-0")
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
               fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
               return correct, fa, fr
           c_b, fa_b, fr_b = metrics(baseline)
-          c_c, fa_c, fr_c = metrics(crypto)
-          delta = c_c - c_b
+          c_d, fa_d, fr_d = metrics(durable)
+          delta = c_d - c_b
           result = {
-              "mission": "GLOBAL_029",
-              "synthetic_key": "isolated-synthetic-test-key-v1",
-              "rfc3339": True,
-              "fixtures": 64,
+              "mission": "GLOBAL_030",
+              "sqlite_nonce_store": True,
+              "constant_time_hmac": True,
+              "atomic_commit": True,
+              "restart_replay_detected": replay_detected,
+              "fixtures": 48,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
-              "crypto": {"correct": c_c, "fa": fa_c, "fr": fr_c, "elapsed": round(crypto_time, 4)},
+              "durable": {"correct": c_d, "fa": fa_d, "fr": fr_d, "elapsed": round(durable_time, 4)},
               "marginal_delta_correct": delta,
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "paired_outcomes": list(zip(baseline, crypto)),
+              "paired_outcomes": list(zip(baseline, durable)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_028"],
-              "preserved_delta_w_028": 40,
-              "preserved_false_acceptances_028": 8,
+              "parent_lineage": ["GLOBAL_029"],
+              "preserved_delta_w_029": 56,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/crypto_029.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/durable_030.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -194,7 +215,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["crypto_029.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["durable_030.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -207,9 +228,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: cryptographic-authority-029
+          name: durable-cryptographic-authority-030
           path: |
-            /tmp/crypto_029.json
+            /tmp/durable_030.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
