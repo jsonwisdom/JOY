@@ -9,7 +9,7 @@ from pathlib import Path
 
 SYNTH_KEY = b"isolated-synthetic-test-key-v1"
 DB_PATH = "/tmp/exactly_once_nonces.db"
-DEFERRED = {}  # in-memory bounded deferral (identity -> list of pending)
+MAX_DEFERRED = 8
 
 def sign(payload: bytes) -> str:
     return hmac.new(SYNTH_KEY, payload, hashlib.sha256).hexdigest()
@@ -29,6 +29,13 @@ def migrate_schema(conn):
         committed INTEGER
     )""")
     conn.execute("CREATE TABLE IF NOT EXISTS version_state (identity TEXT PRIMARY KEY, current_version INTEGER)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS deferred (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        identity TEXT,
+        data TEXT,
+        expected_digest TEXT,
+        parent_digest TEXT
+    )""")
     cols = {row[1] for row in conn.execute("PRAGMA table_info(nonces)").fetchall()}
     if "parent_digest" not in cols:
         conn.execute("ALTER TABLE nonces ADD COLUMN parent_digest TEXT")
@@ -77,21 +84,28 @@ def commit_transaction(nonce: str, version: int, identity: str, parent_digest: s
             conn.rollback()
             return False, f"DB_ERROR:{e}"
 
-def defer(identity: str, data: dict, expected_digest: str, parent_digest: str):
-    DEFERRED.setdefault(identity, []).append((data, expected_digest, parent_digest))
-    if len(DEFERRED[identity]) > 8:
-        DEFERRED[identity].pop(0)  # bounded
+def defer(identity: str, data: dict, expected_digest: str, parent_digest: str) -> tuple:
+    with get_conn() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM deferred WHERE identity = ?", (identity,)).fetchone()[0]
+        if count >= MAX_DEFERRED:
+            return False, "OVERFLOW_REJECTED"
+        conn.execute("INSERT INTO deferred (identity, data, expected_digest, parent_digest) VALUES (?, ?, ?, ?)",
+                     (identity, json.dumps(data), expected_digest, parent_digest))
+        conn.commit()
+        return True, "DEFERRED"
 
 def retry_deferred(identity: str) -> list:
-    pending = DEFERRED.get(identity, [])
+    with get_conn() as conn:
+        rows = conn.execute("SELECT id, data, expected_digest, parent_digest FROM deferred WHERE identity = ? ORDER BY id", (identity,)).fetchall()
     results = []
-    remaining = []
-    for data, expected_digest, parent_digest in pending:
+    for row_id, data_str, expected_digest, parent_digest in rows:
+        data = json.loads(data_str)
         ok, reason = verify_exactly_once(data, expected_digest, parent_digest)
         results.append((ok, reason))
-        if not ok and reason == "OUT_OF_ORDER":
-            remaining.append((data, expected_digest, parent_digest))
-    DEFERRED[identity] = remaining
+        if ok:
+            with get_conn() as conn:
+                conn.execute("DELETE FROM deferred WHERE id = ?", (row_id,))
+                conn.commit()
     return results
 
 def verify_exactly_once(data: dict, expected_digest: str, parent_digest: str) -> tuple:
