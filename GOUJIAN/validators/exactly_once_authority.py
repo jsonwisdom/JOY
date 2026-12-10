@@ -11,6 +11,10 @@ SYNTH_KEY = b"isolated-synthetic-test-key-v1"
 DB_PATH = "/tmp/exactly_once_nonces.db"
 MAX_DEFERRED = 8
 
+def set_db_path(path: str):
+    global DB_PATH
+    DB_PATH = path
+
 def sign(payload: bytes) -> str:
     return hmac.new(SYNTH_KEY, payload, hashlib.sha256).hexdigest()
 
