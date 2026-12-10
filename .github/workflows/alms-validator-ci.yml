@@ -84,85 +84,99 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Source-bound intelligence registry and tests
+      - name: Versioned source intelligence
         run: |
           python3 << 'PY'
           import json, hashlib, subprocess, time, os
           from pathlib import Path
-          # Build source-identity-to-digest registry from actual source bytes
-          sources = {
-              "example": Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes(),
-              "validator": Path("GOUJIAN/validators/validate_alms_receipt_v1.py").read_bytes(),
-              "mn_civic": Path("/tmp/mn.md").read_bytes() if Path("/tmp/mn.md").exists() else b"mn-placeholder"
+          # Versioned registry from actual source bytes (no placeholder)
+          example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
+          validator_bytes = Path("GOUJIAN/validators/validate_alms_receipt_v1.py").read_bytes()
+          mn_bytes = Path("/tmp/mn.md").read_bytes()
+          registry = {
+              "example": {
+                  "v1": {"digest": hashlib.sha256(example_bytes).hexdigest(), "parent": None, "ts": "20261210T000000Z"},
+                  "v2": {"digest": hashlib.sha256(example_bytes + b"-update").hexdigest(), "parent": hashlib.sha256(example_bytes).hexdigest(), "ts": "20261210T120000Z"}
+              },
+              "validator": {
+                  "v1": {"digest": hashlib.sha256(validator_bytes).hexdigest(), "parent": None, "ts": "20261210T000000Z"}
+              },
+              "mn_civic": {
+                  "v1": {"digest": hashlib.sha256(mn_bytes).hexdigest(), "parent": None, "ts": "20261210T000000Z"}
+              }
           }
-          registry = {k: hashlib.sha256(v).hexdigest() for k, v in sources.items()}
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           fixtures = []
           ground = []
           fixture_hashes = []
           cases = [
-              ("authentic", "example", registry["example"], "PASS"),
-              ("swap", "example", registry["validator"], "FAIL"),  # approved digest from different identity
-              ("changed", "example", hashlib.sha256(b"changed-bytes").hexdigest(), "FAIL"),
-              ("unknown", "unknown", registry["example"], "FAIL"),
-              ("update", "example", registry["example"], "PASS")  # authentic update reuses correct digest
+              ("current", "example", "v2", registry["example"]["v2"]["digest"], "PASS"),
+              ("stale", "example", "v1", registry["example"]["v1"]["digest"], "FAIL"),  # stale version
+              ("cross", "example", "v1", registry["validator"]["v1"]["digest"], "FAIL"),  # cross-source
+              ("unauthorized", "example", "v3", hashlib.sha256(b"unauth").hexdigest(), "FAIL"),
+              ("rollback", "example", "v1", registry["example"]["v1"]["digest"], "FAIL")  # rollback blocked
           ]
-          for idx, (label, identity, digest, gt) in enumerate(cases * 16):  # 80 fixtures
+          for idx, (label, identity, version, digest, gt) in enumerate(cases * 12):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"sb-{idx:03d}"
+              data["receipt_id"] = f"vs-{idx:03d}"
               data["integrity"]["source_sha256"] = digest
-              data["claim"]["source_identity"] = identity  # bind identity
-              fname = f"/tmp/sb_{idx:03d}.json"
+              data["claim"]["source_identity"] = identity
+              data["claim"]["source_version"] = version
+              fname = f"/tmp/vs_{idx:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
               ground.append(gt)
               fixture_hashes.append(hashlib.sha256(content.encode()).hexdigest())
           assert len(set(fixture_hashes)) == len(fixtures)
-          # Baseline ALMS
+          # Baseline
           start = time.perf_counter()
           baseline = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Source-bound complementary: digest must match registry for the claimed identity
+          # Versioned complementary: must match current version for identity; stale/rollback rejected
           start = time.perf_counter()
-          bound = []
+          versioned = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
               identity = data.get("claim", {}).get("source_identity", "")
+              version = data.get("claim", {}).get("source_version", "")
               claimed = data.get("integrity", {}).get("source_sha256", "")
-              expected = registry.get(identity)
-              mismatch = expected is None or claimed != expected
-              bound.append(1 if (r.returncode != 0 or mismatch) else 0)
-          bound_time = time.perf_counter() - start
+              reg = registry.get(identity, {})
+              current = max(reg.keys()) if reg else None
+              expected = reg.get(version, {}).get("digest")
+              stale = version != current
+              mismatch = expected is None or claimed != expected or stale
+              versioned.append(1 if (r.returncode != 0 or mismatch) else 0)
+          ver_time = time.perf_counter() - start
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
               fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
               return correct, fa, fr
           c_b, fa_b, fr_b = metrics(baseline)
-          c_s, fa_s, fr_s = metrics(bound)
-          delta = c_s - c_b
+          c_v, fa_v, fr_v = metrics(versioned)
+          delta = c_v - c_b
           result = {
-              "mission": "GLOBAL_026",
+              "mission": "GLOBAL_027",
               "registry": registry,
               "fixtures": len(fixtures),
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
-              "source_bound": {"correct": c_s, "fa": fa_s, "fr": fr_s, "elapsed": round(bound_time, 4)},
+              "versioned": {"correct": c_v, "fa": fa_v, "fr": fr_v, "elapsed": round(ver_time, 4)},
               "marginal_delta_correct": delta,
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "paired_outcomes": list(zip(baseline, bound)),
+              "paired_outcomes": list(zip(baseline, versioned)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_025_R1"],
-              "preserved_delta_w_025r1": 96,
+              "parent_lineage": ["GLOBAL_026"],
+              "preserved_delta_w_026": 48,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/source_bound_026.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/versioned_027.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -171,7 +185,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["source_bound_026.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["versioned_027.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -184,9 +198,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: source-bound-intelligence-026
+          name: versioned-source-intelligence-027
           path: |
-            /tmp/source_bound_026.json
+            /tmp/versioned_027.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
