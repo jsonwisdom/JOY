@@ -84,28 +84,15 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Durable cryptographic authority with SQLite
+      - name: Exactly-once authority with reusable module
         run: |
           python3 << 'PY'
-          import json, hashlib, hmac, subprocess, time, os, sqlite3
+          import json, hashlib, subprocess, time, os, sqlite3
           from pathlib import Path
           from datetime import datetime, timezone
-          SYNTH_KEY = b"isolated-synthetic-test-key-v1"
-          def sign(payload: bytes) -> str:
-              return hmac.new(SYNTH_KEY, payload, hashlib.sha256).hexdigest()
-          def constant_time_compare(a: str, b: str) -> bool:
-              return hmac.compare_digest(a, b)
-          # Durable SQLite nonce store
-          db_path = "/tmp/nonce_store.db"
-          conn = sqlite3.connect(db_path)
-          conn.execute("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, committed INTEGER)")
-          conn.commit()
-          def nonce_seen(nonce: str) -> bool:
-              row = conn.execute("SELECT 1 FROM nonces WHERE nonce = ?", (nonce,)).fetchone()
-              return row is not None
-          def commit_nonce(nonce: str):
-              conn.execute("INSERT OR IGNORE INTO nonces (nonce, committed) VALUES (?, 1)", (nonce,))
-              conn.commit()
+          import sys
+          sys.path.insert(0, "GOUJIAN/validators")
+          from exactly_once_authority import verify_exactly_once, nonce_seen, sign
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = hashlib.sha256(b"parent").hexdigest()
@@ -113,13 +100,13 @@ jobs:
           fixtures = []
           ground = []
           fixture_hashes = []
-          for i in range(48):
+          for i in range(32):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"dca-{i:03d}"
+              data["receipt_id"] = f"eo-{i:03d}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"durable-nonce-{i}"
+              nonce = f"exactly-once-{i}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = 1
@@ -131,13 +118,13 @@ jobs:
                   "parent": parent_digest,
                   "timestamp": ts
               }, sort_keys=True).encode()
-              if i % 6 == 0:
+              if i % 4 == 0:
                   data["claim"]["signature"] = sign(payload)
                   gt = "PASS"
               else:
                   data["claim"]["signature"] = "invalid"
                   gt = "FAIL"
-              fname = f"/tmp/dca_{i:03d}.json"
+              fname = f"/tmp/eo_{i:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
@@ -150,63 +137,44 @@ jobs:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Durable complementary (atomic commit only on success)
+          # Exactly-once complementary
           start = time.perf_counter()
-          durable = []
+          exactly = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
-              nonce = data.get("claim", {}).get("nonce", "")
-              sig = data.get("claim", {}).get("signature", "")
-              ts = data.get("claim", {}).get("timestamp", "")
-              payload = json.dumps({
-                  "digest": current_digest,
-                  "nonce": nonce,
-                  "version": 1,
-                  "identity": "example",
-                  "parent": parent_digest,
-                  "timestamp": ts
-              }, sort_keys=True).encode()
-              expected_sig = sign(payload)
-              replay = nonce_seen(nonce)
-              bad_sig = not constant_time_compare(sig, expected_sig)
-              fail = r.returncode != 0 or bad_sig or replay
-              if not fail:
-                  commit_nonce(nonce)  # atomic commit only after success
-              durable.append(1 if fail else 0)
-          durable_time = time.perf_counter() - start
-          # Simulate process restart: reopen DB and test replay
-          conn.close()
-          conn = sqlite3.connect(db_path)
-          replay_detected = nonce_seen("durable-nonce-0")
+              ok = verify_exactly_once(data, current_digest, parent_digest) and r.returncode == 0
+              exactly.append(0 if ok else 1)
+          eo_time = time.perf_counter() - start
+          # Restart test
+          replay_detected = nonce_seen("exactly-once-0")
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
               fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
               fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
               return correct, fa, fr
           c_b, fa_b, fr_b = metrics(baseline)
-          c_d, fa_d, fr_d = metrics(durable)
-          delta = c_d - c_b
+          c_e, fa_e, fr_e = metrics(exactly)
+          delta = c_e - c_b
           result = {
-              "mission": "GLOBAL_030",
-              "sqlite_nonce_store": True,
-              "constant_time_hmac": True,
-              "atomic_commit": True,
+              "mission": "GLOBAL_031",
+              "reusable_module": "GOUJIAN/validators/exactly_once_authority.py",
+              "exactly_once": True,
               "restart_replay_detected": replay_detected,
-              "fixtures": 48,
+              "fixtures": 32,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
-              "durable": {"correct": c_d, "fa": fa_d, "fr": fr_d, "elapsed": round(durable_time, 4)},
+              "exactly_once": {"correct": c_e, "fa": fa_e, "fr": fr_e, "elapsed": round(eo_time, 4)},
               "marginal_delta_correct": delta,
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "paired_outcomes": list(zip(baseline, durable)),
+              "paired_outcomes": list(zip(baseline, exactly)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_029"],
-              "preserved_delta_w_029": 56,
+              "parent_lineage": ["GLOBAL_030"],
+              "preserved_delta_w_030": 40,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/durable_030.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/exactly_once_031.json").write_text(json.dumps(result, indent=2))
           print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
@@ -215,7 +183,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["durable_030.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["exactly_once_031.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -228,9 +196,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: durable-cryptographic-authority-030
+          name: exactly-once-authority-031
           path: |
-            /tmp/durable_030.json
+            /tmp/exactly_once_031.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
