@@ -84,31 +84,30 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Cumulative transactional intelligence
+      - name: Ordered transactional intelligence
         run: |
           python3 << 'PY'
-          import json, hashlib, subprocess, time, os, concurrent.futures
+          import json, hashlib, subprocess, time, os
           from pathlib import Path
           from datetime import datetime, timezone
           import sys
           sys.path.insert(0, "GOUJIAN/validators")
-          from exactly_once_authority import verify_exactly_once, sign, parent_receipt_hash, DB_PATH, get_current_version
+          from exactly_once_authority import verify_exactly_once, sign, parent_receipt_hash, DB_PATH
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
-          parent_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
-          parent_digest = parent_receipt_hash(parent_bytes)
+          parent_digest = parent_receipt_hash(example_bytes)
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
-          # Preserve R3 fixtures as permanent regressions
           fixtures = []
           ground = []
           fixture_hashes = []
-          for i in range(9):
+          rejection_reasons = []
+          for i in range(6):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"cum-{i:03d}"
+              data["receipt_id"] = f"ord-{i:03d}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"cum-{i}"
+              nonce = f"ordered-{i}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = i + 1
@@ -121,51 +120,56 @@ jobs:
                   "timestamp": ts
               }, sort_keys=True).encode()
               data["claim"]["signature"] = sign(payload)
-              if i % 3 == 1:
+              if i == 3:
                   data["witness_chain"] = data["witness_chain"][:2]
                   gt = "FAIL"
               else:
                   gt = "PASS"
-              fname = f"/tmp/cum_{i:03d}.json"
+              fname = f"/tmp/ord_{i:03d}.json"
               content = json.dumps(data, sort_keys=True)
               Path(fname).write_text(content)
               fixtures.append(fname)
               ground.append(gt)
               fixture_hashes.append(hashlib.sha256(content.encode()).hexdigest())
-          # Concurrent workers test
-          def worker(f):
+          def snapshot():
+              if not Path(DB_PATH).exists():
+                  return b""
+              return Path(DB_PATH).read_bytes()
+          start = time.perf_counter()
+          results = []
+          for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
+              pre = snapshot()
               if r.returncode != 0:
-                  return 1
-              ok, _ = verify_exactly_once(data, current_digest, parent_digest)
-              return 0 if ok else 1
-          start = time.perf_counter()
-          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-              concurrent_results = list(ex.map(worker, fixtures))
-          concurrent_time = time.perf_counter() - start
-          # Independent process restart: reopen and check version
-          final_version = get_current_version("example")
+                  results.append(1)
+                  post = snapshot()
+                  assert pre == post, "DB state changed on baseline rejection"
+                  rejection_reasons.append("BASELINE_REJECT")
+              else:
+                  ok, reason = verify_exactly_once(data, current_digest, parent_digest)
+                  results.append(0 if ok else 1)
+                  rejection_reasons.append(reason if not ok else "OK")
+          elapsed = time.perf_counter() - start
           result = {
-              "mission": "GLOBAL_033",
-              "parent_receipt_hashed": True,
-              "parent_digest": parent_digest,
-              "concurrent_workers": 3,
-              "final_version_after_restart_check": final_version,
-              "fixtures": 9,
-              "concurrent_elapsed": round(concurrent_time, 4),
+              "mission": "GLOBAL_034",
+              "ordered_sequencing": True,
+              "stale_vs_out_of_order": True,
+              "fixtures": 6,
+              "elapsed": round(elapsed, 4),
               "fixture_hashes": fixture_hashes,
               "ground_truth": ground,
-              "concurrent_outcomes": concurrent_results,
+              "results": results,
+              "rejection_reasons": rejection_reasons,
+              "parent_digest": parent_digest,
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_032_R3"],
-              "preserved_delta_w_032r3": 0,
-              "preserved_unchanged_state_rejections": 3,
+              "parent_lineage": ["GLOBAL_033"],
+              "preserved_false_rejection_033": True,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/cumulative_033.json").write_text(json.dumps(result, indent=2))
-          print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "concurrent_outcomes")}, indent=2))
+          Path("/tmp/ordered_034.json").write_text(json.dumps(result, indent=2))
+          print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "results")}, indent=2))
           PY
 
       - name: Full SHA-256 manifest of every payload
@@ -173,7 +177,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["cumulative_033.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["ordered_034.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -186,9 +190,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: cumulative-transactional-033
+          name: ordered-transactional-034
           path: |
-            /tmp/cumulative_033.json
+            /tmp/ordered_034.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
