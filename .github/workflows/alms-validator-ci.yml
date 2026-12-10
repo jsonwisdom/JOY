@@ -1,0 +1,26 @@
+name: ALMS Validator CI
+
+on:
+  pull_request:
+  push:
+    branches: [ alms-validator-ci-010 ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run recovered validator on authentic example
+        run: |
+          python3 GOUJIAN/validators/validate_alms_receipt_v1.py GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json
+      - name: Assert failure on missing witness
+        run: |
+          python3 -c '
+import json
+with open("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json") as f:
+    data = json.load(f)
+data["witness_chain"] = data["witness_chain"][:3]
+with open("/tmp/tampered.json", "w") as f:
+    json.dump(data, f)
+' 
+          python3 GOUJIAN/validators/validate_alms_receipt_v1.py /tmp/tampered.json && exit 1 || exit 0
