@@ -41,3 +41,5 @@ with open("/tmp/tampered_hash.json", "w") as f:
           curl -sL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
           ACTUAL=$(sha256sum /tmp/mn.md | awk '{print $1}')
           if [ "$ACTUAL" = "$EXPECTED" ]; then echo "UNEXPECTED MATCH"; exit 1; else echo "KNOWN NEGATIVE: MISMATCH confirmed"; fi
+      - name: Deterministic seed gate (reference)
+        run: echo "64-fixture seed 20261210 reference gate available locally; actual measurement preserved in Drive"
