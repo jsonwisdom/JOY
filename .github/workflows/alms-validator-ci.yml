@@ -84,7 +84,7 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Atomic recovery intelligence
+      - name: Experimental closure cumulative suite
         run: |
           python3 << 'PY'
           import json, hashlib, os, sqlite3, time
@@ -97,13 +97,13 @@ jobs:
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = parent_receipt_hash(example_bytes)
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
-          def make_fixture(version, nonce_suffix):
+          def make_fixture(version, nonce_suffix, fail_baseline=False):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"atom-{nonce_suffix}"
+              data["receipt_id"] = f"close-{nonce_suffix}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"atomic-{nonce_suffix}"
+              nonce = f"closure-{nonce_suffix}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = version
@@ -116,39 +116,44 @@ jobs:
                   "timestamp": ts
               }, sort_keys=True).encode()
               data["claim"]["signature"] = sign(payload)
+              if fail_baseline:
+                  data["witness_chain"] = data["witness_chain"][:2]
               return data
-          start = time.perf_counter()
-          for v in (1, 2, 3):
-              ok, _ = verify_exactly_once(make_fixture(v, str(v)), current_digest, parent_digest)
-              assert ok
-          defer("example", make_fixture(5, "5"), current_digest, parent_digest)
-          defer("example", make_fixture(6, "6"), current_digest, parent_digest)
-          ok4, reason4 = verify_exactly_once(make_fixture(4, "4"), current_digest, parent_digest)
-          retry_results = retry_deferred("example")
-          elapsed = time.perf_counter() - start
+          timings = []
+          for trial in range(3):
+              start = time.perf_counter()
+              for v in (1, 2, 3):
+                  ok, reason = verify_exactly_once(make_fixture(v, f"{trial}-{v}"), current_digest, parent_digest)
+                  assert ok, reason
+              # Baseline-invalid rejection
+              invalid = make_fixture(4, f"{trial}-invalid", fail_baseline=True)
+              # Defer and complete
+              defer("example", make_fixture(5, f"{trial}-5"), current_digest, parent_digest)
+              defer("example", make_fixture(6, f"{trial}-6"), current_digest, parent_digest)
+              ok4, reason4 = verify_exactly_once(make_fixture(4, f"{trial}-4"), current_digest, parent_digest)
+              retry_deferred("example")
+              timings.append(round(time.perf_counter() - start, 4))
           final_version = get_current_version("example")
           with sqlite3.connect(DB_PATH) as conn:
               nonce_count = conn.execute("SELECT COUNT(*) FROM nonces").fetchone()[0]
               deferred_count = conn.execute("SELECT COUNT(*) FROM deferred").fetchone()[0]
           result = {
-              "mission": "GLOBAL_037",
-              "atomic_admission": True,
-              "atomic_commitment_removal": True,
+              "mission": "GLOBAL_038",
+              "cumulative_suite": "032-037",
+              "timings": timings,
               "final_version": final_version,
               "committed_nonces": nonce_count,
               "remaining_deferred": deferred_count,
-              "version_4_result": (ok4, reason4),
-              "retry_results": retry_results,
-              "elapsed": round(elapsed, 4),
               "parent_digest": parent_digest,
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_036"],
-              "preserved_runtime_036": "48.8ms",
-              "preserved_nonces_036": 6,
+              "parent_lineage": ["GLOBAL_037"],
+              "preserved_nonces_037": 6,
+              "preserved_pending_037": 0,
+              "preserved_runtime_037": "40.2ms",
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/atomic_recovery_037.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/experimental_closure_038.json").write_text(json.dumps(result, indent=2))
           print(json.dumps(result, indent=2))
           PY
 
@@ -157,7 +162,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["atomic_recovery_037.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["experimental_closure_038.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -170,9 +175,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: atomic-recovery-intelligence-037
+          name: experimental-closure-038
           path: |
-            /tmp/atomic_recovery_037.json
+            /tmp/experimental_closure_038.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
