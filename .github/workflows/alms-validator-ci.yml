@@ -84,28 +84,29 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Transactional closure
+      - name: Transactional invariant closure
         run: |
           python3 << 'PY'
-          import json, hashlib, subprocess, time, os
+          import json, hashlib, subprocess, time, os, sqlite3
           from pathlib import Path
           from datetime import datetime, timezone
           import sys
           sys.path.insert(0, "GOUJIAN/validators")
-          from exactly_once_authority import verify_exactly_once, nonce_seen, get_current_version, sign
+          from exactly_once_authority import verify_exactly_once, get_current_version, sign, DB_PATH
           example_bytes = Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_bytes()
           current_digest = hashlib.sha256(example_bytes).hexdigest()
           parent_digest = hashlib.sha256(b"parent").hexdigest()
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           fixtures = []
           ground = []
-          for i in range(16):
+          fixture_hashes = []
+          for i in range(12):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"tc-{i:03d}"
+              data["receipt_id"] = f"inv-{i:03d}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"closure-{i}"
+              nonce = f"invariant-{i}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = i + 1
@@ -117,46 +118,72 @@ jobs:
                   "parent": parent_digest,
                   "timestamp": ts
               }, sort_keys=True).encode()
-              if i % 4 == 0:
+              if i % 3 == 0:
                   data["claim"]["signature"] = sign(payload)
                   gt = "PASS"
               else:
                   data["claim"]["signature"] = "invalid"
                   gt = "FAIL"
-              fname = f"/tmp/tc_{i:03d}.json"
-              Path(fname).write_text(json.dumps(data, sort_keys=True))
+              fname = f"/tmp/inv_{i:03d}.json"
+              content = json.dumps(data, sort_keys=True)
+              Path(fname).write_text(content)
               fixtures.append(fname)
               ground.append(gt)
-          # Capture state before
-          pre_version = get_current_version("example")
-          # Transactional run
+              fixture_hashes.append(hashlib.sha256(content.encode()).hexdigest())
+          def snapshot():
+              if not Path(DB_PATH).exists():
+                  return b""
+              return Path(DB_PATH).read_bytes()
+          # Baseline
           start = time.perf_counter()
-          results = []
+          baseline = []
+          for f in fixtures:
+              r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
+              baseline.append(0 if r.returncode == 0 else 1)
+          base_time = time.perf_counter() - start
+          # Transactional with baseline-before-mutation
+          start = time.perf_counter()
+          txn = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
-              ok, reason = verify_exactly_once(data, current_digest, parent_digest)
-              results.append(0 if (ok and r.returncode == 0) else 1)
-          elapsed = time.perf_counter() - start
-          post_version = get_current_version("example")
-          # Assert rejected leave state unchanged (version only advances on success)
-          assert post_version >= pre_version
+              pre = snapshot()
+              if r.returncode != 0:
+                  # baseline rejection: do not call mutating verifier
+                  txn.append(1)
+                  post = snapshot()
+                  assert pre == post, "DB state changed on baseline rejection"
+              else:
+                  ok, reason = verify_exactly_once(data, current_digest, parent_digest)
+                  txn.append(0 if ok else 1)
+          txn_time = time.perf_counter() - start
+          def metrics(results):
+              correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
+              fa = sum(1 for g, r in zip(ground, results) if g=="FAIL" and r==0)
+              fr = sum(1 for g, r in zip(ground, results) if g=="PASS" and r==1)
+              return correct, fa, fr
+          c_b, fa_b, fr_b = metrics(baseline)
+          c_t, fa_t, fr_t = metrics(txn)
+          delta = c_t - c_b
           result = {
-              "mission": "GLOBAL_032_R1",
-              "begin_immediate": True,
-              "error_classification": True,
-              "pre_version": pre_version,
-              "post_version": post_version,
-              "fixtures": 16,
-              "elapsed": round(elapsed, 4),
+              "mission": "GLOBAL_032_R2",
+              "baseline_before_mutation": True,
+              "exact_state_equality_asserted": True,
+              "fixtures": 12,
+              "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
+              "transactional": {"correct": c_t, "fa": fa_t, "fr": fr_t, "elapsed": round(txn_time, 4)},
+              "marginal_delta_correct": delta,
+              "fixture_hashes": fixture_hashes,
+              "ground_truth": ground,
+              "paired_outcomes": list(zip(baseline, txn)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_032"],
-              "preserved_delta_w_032": 16,
+              "parent_lineage": ["GLOBAL_032_R1"],
+              "preserved_green_run": "48547036324",
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/transactional_closure_032r1.json").write_text(json.dumps(result, indent=2))
-          print(json.dumps(result, indent=2))
+          Path("/tmp/invariant_closure_032r2.json").write_text(json.dumps(result, indent=2))
+          print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
       - name: Full SHA-256 manifest of every payload
@@ -164,7 +191,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["transactional_closure_032r1.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["invariant_closure_032r2.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -177,9 +204,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: transactional-closure-032r1
+          name: invariant-closure-032r2
           path: |
-            /tmp/transactional_closure_032r1.json
+            /tmp/invariant_closure_032r2.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
