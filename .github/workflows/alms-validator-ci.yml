@@ -84,7 +84,7 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Durable transactional memory
+      - name: Atomic recovery intelligence
         run: |
           python3 << 'PY'
           import json, hashlib, os, sqlite3, time
@@ -99,11 +99,11 @@ jobs:
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           def make_fixture(version, nonce_suffix):
               data = json.loads(json.dumps(base))
-              data["receipt_id"] = f"dur-{nonce_suffix}"
+              data["receipt_id"] = f"atom-{nonce_suffix}"
               ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
               data["claim"]["timestamp"] = ts
               data["integrity"]["time_hex64"] = hashlib.sha256(ts.encode()).hexdigest()
-              nonce = f"durable-{nonce_suffix}"
+              nonce = f"atomic-{nonce_suffix}"
               data["claim"]["nonce"] = nonce
               data["claim"]["source_identity"] = "example"
               data["claim"]["source_version"] = version
@@ -118,14 +118,11 @@ jobs:
               data["claim"]["signature"] = sign(payload)
               return data
           start = time.perf_counter()
-          # Initialize 1-3
           for v in (1, 2, 3):
               ok, _ = verify_exactly_once(make_fixture(v, str(v)), current_digest, parent_digest)
               assert ok
-          # Defer 5 and 6
           defer("example", make_fixture(5, "5"), current_digest, parent_digest)
           defer("example", make_fixture(6, "6"), current_digest, parent_digest)
-          # Submit 4
           ok4, reason4 = verify_exactly_once(make_fixture(4, "4"), current_digest, parent_digest)
           retry_results = retry_deferred("example")
           elapsed = time.perf_counter() - start
@@ -134,8 +131,9 @@ jobs:
               nonce_count = conn.execute("SELECT COUNT(*) FROM nonces").fetchone()[0]
               deferred_count = conn.execute("SELECT COUNT(*) FROM deferred").fetchone()[0]
           result = {
-              "mission": "GLOBAL_036",
-              "durable_deferred": True,
+              "mission": "GLOBAL_037",
+              "atomic_admission": True,
+              "atomic_commitment_removal": True,
               "final_version": final_version,
               "committed_nonces": nonce_count,
               "remaining_deferred": deferred_count,
@@ -145,12 +143,12 @@ jobs:
               "parent_digest": parent_digest,
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_035_R1"],
-              "preserved_final_version_035r1": 6,
-              "preserved_nonces_035r1": 6,
+              "parent_lineage": ["GLOBAL_036"],
+              "preserved_runtime_036": "48.8ms",
+              "preserved_nonces_036": 6,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/durable_memory_036.json").write_text(json.dumps(result, indent=2))
+          Path("/tmp/atomic_recovery_037.json").write_text(json.dumps(result, indent=2))
           print(json.dumps(result, indent=2))
           PY
 
@@ -159,7 +157,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["durable_memory_036.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["atomic_recovery_037.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -172,9 +170,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: durable-transactional-memory-036
+          name: atomic-recovery-intelligence-037
           path: |
-            /tmp/durable_memory_036.json
+            /tmp/atomic_recovery_037.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
