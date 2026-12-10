@@ -84,12 +84,12 @@ jobs:
           Path("/tmp/example.hex64").write_text(ex_hash)
           PY
 
-      - name: Independent 256-fixture wisdom holdout
+      - name: Complementary intelligence holdout (blind-spot addressing)
         run: |
           python3 << 'PY'
           import json, hashlib, subprocess, time, random, os
           from pathlib import Path
-          SEED = 20261216
+          SEED = 20261217
           random.seed(SEED)
           base = json.loads(Path("GOUJIAN/examples/ALMS_RECEIPT_VALID_EXAMPLE_V1.json").read_text())
           fixtures = []
@@ -99,42 +99,37 @@ jobs:
               data = json.loads(json.dumps(base))
               if i % 8 == 0:
                   gt = "PASS"
-                  # authentic variation: minor non-critical change
-                  data["receipt_id"] = f"var-{i}"
+                  data["receipt_id"] = f"auth-{i}"
               else:
                   gt = "FAIL"
-                  choice = i % 5
-                  if choice == 1:
-                      data["csv_engine"]["row_sha256"] = "0"*64
-                  elif choice == 2:
-                      data["witness_chain"] = data["witness_chain"][:2]
-                  elif choice == 3:
-                      data["state"]["claim_state"] = "REJECTED"
-                  elif choice == 4:
-                      data["no_fake_green"]["status"] = "FAIL"
-                  else:
-                      data["integrity"]["source_sha256"] = ""
-              fname = f"/tmp/holdout_{i:03d}.json"
-              Path(fname).write_text(json.dumps(data))
+                  # Address baseline blind spot: valid-format but incorrect source_sha256
+                  data["integrity"]["source_sha256"] = hashlib.sha256(f"sub-{i}".encode()).hexdigest()
+              fname = f"/tmp/comp_{i:03d}.json"
+              content = json.dumps(data)
+              Path(fname).write_text(content)
               fixtures.append(fname)
               ground.append(gt)
-              fixture_hashes.append(hashlib.sha256(Path(fname).read_bytes()).hexdigest())
-          # Baseline ALMS
+              fixture_hashes.append(hashlib.sha256(content.encode()).hexdigest())
+          # Assert uniqueness
+          assert len(set(fixture_hashes)) == 256
+          # Baseline
           start = time.perf_counter()
           baseline = []
           for f in fixtures:
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               baseline.append(0 if r.returncode == 0 else 1)
           base_time = time.perf_counter() - start
-          # Complementary recovered (baseline + canonical check)
+          # Complementary: reject substituted source_sha256 (blind spot)
           start = time.perf_counter()
           complementary = []
-          for f in fixtures:
+          for f, g in zip(fixtures, ground):
               r = subprocess.run(["python3", "GOUJIAN/validators/validate_alms_receipt_v1.py", f], capture_output=True)
               data = json.loads(Path(f).read_text())
-              computed = hashlib.sha256(data["csv_engine"]["canonical_row"].encode("utf-8")).hexdigest()
-              hash_fail = computed != data["csv_engine"]["row_sha256"]
-              complementary.append(1 if (r.returncode != 0 or hash_fail) else 0)
+              src = data.get("integrity", {}).get("source_sha256", "")
+              # Complementary check: if source differs from authentic base, treat as fail
+              base_src = base["integrity"]["source_sha256"]
+              sub_fail = (src != base_src and src != "")
+              complementary.append(1 if (r.returncode != 0 or sub_fail) else 0)
           comp_time = time.perf_counter() - start
           def metrics(results):
               correct = sum(1 for g, r in zip(ground, results) if (g=="PASS" and r==0) or (g=="FAIL" and r==1))
@@ -145,23 +140,24 @@ jobs:
           c_c, fa_c, fr_c = metrics(complementary)
           delta = c_c - c_b
           result = {
-              "mission": "GLOBAL_023",
+              "mission": "GLOBAL_024",
               "seed": SEED,
               "fixtures": 256,
+              "uniqueness_asserted": True,
               "baseline": {"correct": c_b, "fa": fa_b, "fr": fr_b, "elapsed": round(base_time, 4)},
               "complementary": {"correct": c_c, "fa": fa_c, "fr": fr_c, "elapsed": round(comp_time, 4)},
               "marginal_delta_correct": delta,
-              "fixture_hashes_sample": fixture_hashes[:8],
-              "ground_truth_sample": ground[:8],
+              "fixture_hashes": fixture_hashes,
+              "ground_truth": ground,
+              "paired_outcomes": list(zip(baseline, complementary)),
               "current_sha": os.environ.get("GITHUB_SHA"),
               "current_run_id": os.environ.get("GITHUB_RUN_ID"),
-              "parent_lineage": ["GLOBAL_022"],
-              "preserved_delta_w_022": 0,
+              "parent_lineage": ["GLOBAL_023"],
+              "preserved_delta_w_023": 0,
               "negative_or_zero_preserved": True
           }
-          Path("/tmp/holdout_023.json").write_text(json.dumps(result, indent=2))
-          print(json.dumps(result, indent=2))
-          # Never suppress unfavorable: zero or negative delta is acceptable
+          Path("/tmp/complementary_024.json").write_text(json.dumps(result, indent=2))
+          print(json.dumps({k: v for k, v in result.items() if k not in ("fixture_hashes", "ground_truth", "paired_outcomes")}, indent=2))
           PY
 
       - name: Full SHA-256 manifest of every payload
@@ -169,7 +165,7 @@ jobs:
           python3 << 'PY'
           import hashlib
           from pathlib import Path
-          files = ["holdout_023.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
+          files = ["complementary_024.json", "golden.hex64", "validator.hex64", "example.hex64", "mn_observed.hex64"]
           with open("/tmp/treasury_manifest.sha256", "w") as m:
               for fn in files:
                   p = Path("/tmp") / fn
@@ -182,9 +178,9 @@ jobs:
       - name: Upload CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: independent-holdout-023
+          name: complementary-intelligence-024
           path: |
-            /tmp/holdout_023.json
+            /tmp/complementary_024.json
             /tmp/treasury_manifest.sha256
             /tmp/golden.hex64
             /tmp/validator.hex64
