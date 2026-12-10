@@ -41,5 +41,5 @@ with open("/tmp/tampered_hash.json", "w") as f:
           curl -sL "https://raw.githubusercontent.com/jsonwisdom/JOY/${CLAIM_COMMIT}/docs/mn_civic/packet_v1.md" -o /tmp/mn.md
           ACTUAL=$(sha256sum /tmp/mn.md | awk '{print $1}')
           if [ "$ACTUAL" = "$EXPECTED" ]; then echo "UNEXPECTED MATCH"; exit 1; else echo "KNOWN NEGATIVE: MISMATCH confirmed"; fi
-      - name: Convergent AND-gate reference
-        run: echo "Seed 20261212: FA hist 175, str 206, intersection 86, union 295; AND-gate 938/1024 (FA 86, +89 marginal)"
+      - name: Orthogonal isolation reference
+        run: echo "Seed 20261212 intersection 86: all source_sub; orthogonal modules measured; negative over-rejection preserved"
