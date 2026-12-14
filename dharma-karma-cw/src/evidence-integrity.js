@@ -84,11 +84,11 @@ export function validateFields(r) {
      !Number.isSafeInteger(r.logical_timestamp.counter) || r.logical_timestamp.counter<0 ||
      r.logical_timestamp.stream!==r.provenance?.stream_id) errors.push('LOGIC_CLOCK_INVALID');
   if(NEED_AUTH.has(r.status) && !text(r.authorization_ref)) errors.push('AUTH_REF_REQUIRED');
-  if(r.status==='Denied' && r.reason==='NO_AUTH' && own(r,'authorization_ref') && r.authorization_ref!==null) errors.push('DENIED_NO_AUTH_REF');
+  if(r.status==='Denied' && r.reason==='NO_AUTH' && own(r,'authorization_ref')) errors.push('DENIED_NO_AUTH_REF');
   if(NEED_CONSEQUENCE.has(r.status) && (r.consequence===null || r.consequence===undefined)) errors.push('CONSEQUENCE_REQUIRED');
   if(r.status==='Denied' && r.consequence!==null && r.consequence!==undefined) errors.push('DENIED_CONSEQUENCE_FORBIDDEN');
   if(NEED_VERIFY.has(r.status) && (r.verification_result===null || r.verification_result===undefined)) errors.push('VERIFICATION_RESULT_REQUIRED');
-  if(r.status==='Authorized' && r.verification_result!==null && r.verification_result!==undefined) errors.push('AUTHORIZED_VERIFICATION_FORBIDDEN');
+  if(!NEED_VERIFY.has(r.status) && r.verification_result!==null && r.verification_result!==undefined) errors.push('UNEXPECTED_VERIFICATION_RESULT');
   return errors;
 }
 export function validateHash(r) {
@@ -102,6 +102,7 @@ export function validateHash(r) {
 // Cross-stream order is not inferred from lexical names or wall-clock time.
 export function verifyChain(records,{expectedHeads=null}={}) {
   if(!Array.isArray(records)) return {ok:false, incidents:[{type:'INVALID_INPUT'}]};
+  if(records.length===0) return {ok:false, incidents:[{type:'EMPTY_CHAIN'}], heads:{}};
   const incidents=[], streams=new Map(), ids=new Set();
   const fault=(type, r, details={})=>incidents.push({type, event_id:r?.event_id??null,stream:r?.provenance?.stream_id??null,...details});
   for(const r of records) {
