@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 const norm=x=>x===null||typeof x!=='object'?x:Array.isArray(x)?x.map(norm):Object.fromEntries(Object.keys(x).sort().map(k=>[k,norm(x[k])]));
-// OPEN-7: provisional local sorted-key JSON; NOT RFC 8785 or cross-runtime canonicalization.\nconst hash=x=>createHash('sha256').update(JSON.stringify(norm(x))).digest('hex');
+// OPEN-7: provisional local sorted-key JSON; NOT RFC 8785 or cross-runtime canonicalization.
+const hash=x=>createHash('sha256').update(JSON.stringify(norm(x))).digest('hex');
 export class EvidenceLog {
  constructor(stream='synthetic'){this.events=[];this.stream=stream;this.counter=0;this.integrityIncident=null;}
  append({actor='system',action='none',auth_ref=null,status,consequence=null,reason=null,verification_result=null,duplicate=false}){
