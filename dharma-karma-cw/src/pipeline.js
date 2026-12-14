@@ -7,7 +7,8 @@ export class EvidenceLog {
   const e={event_id:this.stream+':'+(this.counter+1),actor,authorization_ref:auth_ref,action,consequence,verification_result,logical_timestamp:{stream:this.stream,counter:++this.counter},provenance:{stream:this.stream,predecessor:this.events.at(-1)?.sha256??null},status,reason,duplicate};
   const row={...e,sha256:hash(e)};this.events.push(row);return row;
  }
- valid(){let predecessor=null,n=0;return this.events.every(e=>{const {sha256,...body}=e;const valid=e.provenance?.predecessor===predecessor&&e.logical_timestamp?.counter===++n&&hash(body)===sha256;predecessor=sha256;return valid;});}\n detectTamper(){if(this.valid())return false;this.integrityIncident=Object.freeze({status:'Rejected',reason:'TAMPER',actor:'computer-wisdom',kind:'UNANCHORED_INCIDENT',evidence_gap:true,chain_head:this.events.at(-1)?.sha256??null});return true;}
+ valid(){let predecessor=null,n=0;return this.events.every(e=>{const {sha256,...body}=e;const valid=e.provenance?.predecessor===predecessor&&e.logical_timestamp?.counter===++n&&hash(body)===sha256;predecessor=sha256;return valid;});} 
+ detectTamper(){if(this.valid())return false;this.integrityIncident=Object.freeze({status:'Rejected',reason:'TAMPER',actor:'computer-wisdom',kind:'UNANCHORED_INCIDENT',evidence_gap:true,chain_head:this.events.at(-1)?.sha256??null});return true;}
 }
 export class Pipeline {
  constructor({policy,verifier,now=()=>Date.now()}={}){this.policy=policy;this.verifier=verifier;this.now=now;this.log=new EvidenceLog();this.auth=new Map();this.revoked=new Set();this.attempts=new Map();this.verified=new Set();this.incidents=[];}
