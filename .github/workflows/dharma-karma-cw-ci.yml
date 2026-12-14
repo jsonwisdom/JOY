@@ -1,0 +1,20 @@
+name: Dharma Karma Computer Wisdom v0.1 (synthetic)
+on:
+  pull_request:
+    paths:
+      - 'dharma-karma-cw/**'
+      - '.github/workflows/dharma-karma-cw-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Execute synthetic fail-closed tests
+        run: cd dharma-karma-cw && npm test
