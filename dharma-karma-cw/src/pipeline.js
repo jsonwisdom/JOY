@@ -1,16 +1,16 @@
 import {createHash} from 'node:crypto';
 const norm=x=>x===null||typeof x!=='object'?x:Array.isArray(x)?x.map(norm):Object.fromEntries(Object.keys(x).sort().map(k=>[k,norm(x[k])]));
-const hash=x=>createHash('sha256').update(JSON.stringify(norm(x))).digest('hex');
+// OPEN-7: provisional local sorted-key JSON; NOT RFC 8785 or cross-runtime canonicalization.\nconst hash=x=>createHash('sha256').update(JSON.stringify(norm(x))).digest('hex');
 export class EvidenceLog {
- constructor(stream='synthetic'){this.events=[];this.stream=stream;this.counter=0;}
+ constructor(stream='synthetic'){this.events=[];this.stream=stream;this.counter=0;this.integrityIncident=null;}
  append({actor='system',action='none',auth_ref=null,status,consequence=null,reason=null,verification_result=null,duplicate=false}){
   const e={event_id:this.stream+':'+(this.counter+1),actor,authorization_ref:auth_ref,action,consequence,verification_result,logical_timestamp:{stream:this.stream,counter:++this.counter},provenance:{stream:this.stream,predecessor:this.events.at(-1)?.sha256??null},status,reason,duplicate};
   const row={...e,sha256:hash(e)};this.events.push(row);return row;
  }
- valid(){let predecessor=null,n=0;return this.events.every(e=>{const {sha256,...body}=e;const valid=e.provenance?.predecessor===predecessor&&e.logical_timestamp?.counter===++n&&hash(body)===sha256;predecessor=sha256;return valid;});}
+ valid(){let predecessor=null,n=0;return this.events.every(e=>{const {sha256,...body}=e;const valid=e.provenance?.predecessor===predecessor&&e.logical_timestamp?.counter===++n&&hash(body)===sha256;predecessor=sha256;return valid;});}\n detectTamper(){if(this.valid())return false;this.integrityIncident=Object.freeze({status:'Rejected',reason:'TAMPER',actor:'computer-wisdom',kind:'UNANCHORED_INCIDENT',evidence_gap:true,chain_head:this.events.at(-1)?.sha256??null});return true;}
 }
 export class Pipeline {
- constructor({policy,verifier,now=()=>Date.now()}={}){this.policy=policy;this.verifier=verifier;this.now=now;this.log=new EvidenceLog();this.auth=new Map();this.revoked=new Set();this.attempts=new Map();this.verified=new Set();}
+ constructor({policy,verifier,now=()=>Date.now()}={}){this.policy=policy;this.verifier=verifier;this.now=now;this.log=new EvidenceLog();this.auth=new Map();this.revoked=new Set();this.attempts=new Map();this.verified=new Set();this.incidents=[];}
  record(e){return this.log.append(e);}
  authorize(i){
   const actor=i?.actor??'unknown',action=i?.action??'unknown';let d;
@@ -37,15 +37,15 @@ export class Pipeline {
   const key=ref+':'+idempotency_key;
   if(this.attempts.has(key)){this.record({actor:a.actor,action,auth_ref:ref,status:'Escalated',reason:'DUPLICATE_ATTEMPT',duplicate:true});return {status:'Escalated',reason:'DUPLICATE_ATTEMPT'};}
   this.attempts.set(key,{status:'Escalated',reason:'IN_PROGRESS'});
-  if(typeof perform!=='function')return stop('NO_EXECUTOR');
+  if(typeof perform!=='function'){this.attempts.set(key,{status:'Escalated',reason:'NO_EXECUTOR'});return stop('NO_EXECUTOR');}
   try{const consequence=await perform();const e=this.record({actor:a.actor,action,auth_ref:ref,status:'Executed',consequence});const out={status:'Executed',auth_ref:ref,evidence_ref:e.sha256,consequence};this.attempts.set(key,out);return out;}
-  catch{const e=this.record({actor:a.actor,action,auth_ref:ref,status:'PartialFailure',reason:'EXECUTION_OUTCOME_UNKNOWN'});return {status:'PartialFailure',evidence_ref:e.sha256};}
+  catch{const e=this.record({actor:a.actor,action,auth_ref:ref,status:'PartialFailure',reason:'EXECUTION_OUTCOME_UNKNOWN'});const out={status:'PartialFailure',evidence_ref:e.sha256};this.attempts.set(key,out);return out;}
  }
  verify(r){
   const a=this.auth.get(r?.auth_ref);
   const stop=(reason,status='Escalated')=>{this.record({actor:'computer-wisdom',action:a?.action??'verify',auth_ref:r?.auth_ref,status,reason});return {status,reason};};
   if(!a||r?.status!=='Executed'||!r.evidence_ref)return stop('INVALID_EXECUTION_EVIDENCE');
-  if(!this.log.valid())return stop('CHAIN_INTEGRITY_FAILURE','Rejected');
+  if(this.log.detectTamper()){this.incidents.push(this.log.integrityIncident);return stop('TAMPER','Rejected');}
   const e=this.log.events.find(x=>x.sha256===r.evidence_ref);
   if(!e||e.status!=='Executed'||e.authorization_ref!==r.auth_ref)return stop('EVIDENCE_NOT_BOUND','Rejected');
   if(typeof this.verifier!=='function')return stop('VERIFIER_UNAVAILABLE');
