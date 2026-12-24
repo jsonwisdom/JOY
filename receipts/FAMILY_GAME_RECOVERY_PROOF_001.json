@@ -1,0 +1,21 @@
+{
+  "artifact": "FAMILY_GAME_RECOVERY_PROOF_001",
+  "scope": "executed static configuration assertions only; not runtime proof",
+  "checks": {
+    "root_no_hold": true,
+    "game_no_hold": true,
+    "authority_false": true,
+    "three_roles": true,
+    "no_route_nonterminal": true,
+    "publication_unchanged": true,
+    "nine_rules": true
+  },
+  "passed": 7,
+  "total": 7,
+  "unresolved": [
+    "Shimir",
+    "89-day cyclic rhythms",
+    "runtime reachability"
+  ],
+  "authority": false
+}
