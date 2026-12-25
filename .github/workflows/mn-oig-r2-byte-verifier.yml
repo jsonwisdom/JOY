@@ -1,0 +1,53 @@
+name: MN-OIG R2 Byte Verifier (Read-Only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/verify_r2_manifest_bytes.py"
+      - "tests/test_verify_r2_manifest_bytes.py"
+      - "specs/mn_oig/**"
+      - ".github/workflows/mn-oig-r2-byte-verifier.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-r2-byte-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout PR ref (read-only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pytest
+        run: python -m pip install pytest
+      - name: Execute R2 byte-verifier tests with JUnit receipt
+        shell: bash
+        run: |
+          mkdir -p artifacts/ci-receipts
+          set -o pipefail
+          python -m pytest -v tests/test_verify_r2_manifest_bytes.py \
+            --junitxml=artifacts/ci-receipts/junit-mn-oig-r2-verifier.xml \
+            2>&1 | tee artifacts/ci-receipts/pytest-mn-oig-r2-verifier.log
+      - name: Compute SHA-256 of CI test receipts
+        if: always()
+        shell: bash
+        run: |
+          cd artifacts/ci-receipts
+          sha256sum junit-mn-oig-r2-verifier.xml pytest-mn-oig-r2-verifier.log > SHA256SUMS.txt 2>/dev/null || true
+          cat SHA256SUMS.txt
+      - name: Upload CI test receipt artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mn-oig-r2-byte-verifier-receipt
+          path: artifacts/ci-receipts/
+          if-no-files-found: warn
+          retention-days: 90
